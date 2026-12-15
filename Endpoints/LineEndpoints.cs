@@ -4,8 +4,7 @@ internal static class LineEndpoints
 {
     public static void MapLineEndpoints(this WebApplication app)
     {
-        // 前端初始化 LIFF 需要 LIFF ID。它會出現在網頁原始碼中，本來就不是機密；
-        // Channel secret 不在此提供，也不應放進前端。
+        // LIFF ID 本來就會出現在前端，不是機密
         app.MapGet("/api/liff/config", (IConfiguration configuration) =>
         {
             var liffId = configuration["LineLiff:LiffId"];
@@ -14,8 +13,7 @@ internal static class LineEndpoints
                 : Results.Ok(new { success = true, liffId = liffId.Trim() });
         }).AllowAnonymous();
 
-        // 首次使用 LINE 簽到時，以院內帳號密碼將 LINE 身分綁定到員工編號。
-        // 僅憑員工編號即可綁定會讓任何人冒用他人身分，因此這裡要求通過登入驗證。
+        // 第一次用 LINE 簽到時，用院內帳號密碼綁定（只給員工編號就能綁的話，誰都能冒用別人）
         app.MapPost("/api/liff/bind", async (
             LiffBindRequest request,
             IHttpClientFactory httpClientFactory,
@@ -60,8 +58,7 @@ internal static class LineEndpoints
             if (string.IsNullOrWhiteSpace(empNo))
                 return Results.Json(new { success = false, message = "登入成功，但未取得員工編號。" }, statusCode: 500);
 
-            // 一個 LINE 帳號只能綁定一位員工，改綁與清除舊對應都在 dbo.BindLineUser 內以交易完成。
-            // 應用程式帳號對 dbo.UserInfo 只有 SELECT，寫入一律經由預存程序。
+            // 程式的資料庫帳號對 UserInfo 只能 SELECT，綁定要透過預存程序
             try
             {
                 await using var bindCommand = new SqlCommand("dbo.BindLineUser", connection) { CommandType = CommandType.StoredProcedure };
@@ -258,8 +255,7 @@ internal static class LineEndpoints
         });
     }
 
-    // 向 LINE 驗證前端送來的 ID Token，確認簽章與來源 channel，並取回 LINE 使用者代號（sub）。
-    // 不信任前端或網址宣稱的身分，這是 LINE 官方建議的做法。
+    // 把前端送來的 ID Token 交給 LINE 驗證，拿回 LINE 使用者代號（sub）
     internal static async Task<(bool Ok, string LineUserId, string DisplayName, string Error)> VerifyLineIdToken(
         IHttpClientFactory httpClientFactory, IConfiguration configuration, string? idToken)
     {
@@ -297,7 +293,7 @@ internal static class LineEndpoints
             using var document = JsonDocument.Parse(body);
             var root = document.RootElement;
 
-            // aud 必須等於本系統的 channel，避免接受其他 channel 簽發的 token。
+            // aud 要是自己的 channel
             if (!root.TryGetProperty("aud", out var audience)
                 || !string.Equals(audience.GetString()?.Trim(), channelId.Trim(), StringComparison.Ordinal))
                 return (false, "", "", "LINE 身分驗證失敗，請重新由 LINE 進入會議。");

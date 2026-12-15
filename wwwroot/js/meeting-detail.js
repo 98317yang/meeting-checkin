@@ -40,7 +40,7 @@ const formatDate = (value) => String(value || '').replaceAll('-', '/');
       `<a class="btn ${cls}" href="qr.html?no=${encodeURIComponent(meetingNo)}&from=detail">開啟 QR Code</a>`;
     const listButton = (cls) =>
       `<a class="btn ${cls}" href="attendance.html?no=${encodeURIComponent(meetingNo)}">查看簽到名單</a>`;
-    // 已結束的會議最常做的是看簽到名單；尚未結束則以開啟 QR Code 為主要操作。
+    // 已結束的會議主要看簽到名單，其他主要開 QR Code
     const primaryActions = !isHost
       ? ''
       : (state === 'closed'

@@ -9,7 +9,7 @@ internal static class RequestHelper
         if (!string.IsNullOrWhiteSpace(liffId))
             return $"https://liff.line.me/{liffId.Trim()}?type=meeting&token={encodedToken}";
 
-        // No LIFF configured (local demo): point the QR code straight at the mobile entry page.
+        // 沒設定 LIFF（本機展示）時，QR Code 直接連到手機入口頁
         var baseUrl = configuration["PublicBaseUrl"];
         if (string.IsNullOrWhiteSpace(baseUrl))
             baseUrl = $"{request.Scheme}://{request.Host}";
@@ -18,11 +18,10 @@ internal static class RequestHelper
 
     internal const string EmpNoClaim = "emp_no";
 
-    // 目前登入者的員工編號（來自登入 cookie）。
     internal static string GetEmpNo(ClaimsPrincipal principal) =>
         principal.FindFirstValue(EmpNoClaim)?.Trim() ?? "";
 
-    // 本機直接連線：來源是本機，且沒有經過反向代理（ngrok 會加上 X-Forwarded-For，並保留原本的 Host）。
+    // 本機直接連線：來源是本機，而且沒有經過 ngrok 之類的轉發
     internal static bool IsLocalRequest(HttpContext context)
     {
         var ip = context.Connection.RemoteIpAddress;
@@ -100,8 +99,7 @@ internal static class RequestHelper
     {
         var value = path.Value ?? "";
 
-        // 外網只提供 LINE / LIFF 手機簽到流程與必要靜態資源。
-        // 只開放手機簽到用到的頁面與檔案；電腦端頁面的 JS 不在清單內。
+        // 外網只開放手機簽到用到的頁面和 API
         if (PublicFiles.Contains(value) || value.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase))
             return true;
 
@@ -111,7 +109,6 @@ internal static class RequestHelper
         if (value.StartsWith("/api/meetings/by-token/", StringComparison.OrdinalIgnoreCase))
             return true;
 
-        // 手機本人簽到 / 簽退 / 代簽 / 讀本人簽到狀態。
         if (Regex.IsMatch(value, @"^/api/meetings/[^/]+/my-attendance$", RegexOptions.IgnoreCase))
             return true;
 

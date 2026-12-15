@@ -3,8 +3,7 @@ using Microsoft.AspNetCore.Http;
 
 namespace MeetingCheckin.Tests;
 
-// 開發用端點與院內電腦判斷都依賴「是否為本機直接連線」。
-// ngrok 等轉發工具的連線來源也是本機，必須靠轉發標頭與 Host 分辨。
+// 經過 ngrok 的連線來源也是本機，要靠轉發標頭和 Host 分辨
 public class RequestHelperTests
 {
     private static HttpContext Request(string ip, string host, string? forwardedFor = null)

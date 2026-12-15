@@ -43,7 +43,7 @@
         this.open();
       };
 
-      // pointerdown 可避免部分 Chrome/Windows 在 readonly 欄位只取得焦點、不觸發預期 click 的情況。
+      // 有些 Chrome 在 readonly 欄位上不會觸發 click，改用 pointerdown
       this.input.addEventListener('pointerdown', this.handleOpen);
       this.input.addEventListener('click', this.handleOpen);
       this.input.addEventListener('keydown', (event) => {

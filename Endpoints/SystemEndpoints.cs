@@ -4,7 +4,7 @@ internal static class SystemEndpoints
 {
     public static void MapSystemEndpoints(this WebApplication app)
     {
-        // 確認兩個資料庫都連得上（不用登入，所以不回傳錯誤細節）
+        // 不用登入，所以不回傳錯誤細節
         app.MapGet("/api/health/database", async (IConfiguration configuration, ILogger<Program> logger) =>
         {
             try

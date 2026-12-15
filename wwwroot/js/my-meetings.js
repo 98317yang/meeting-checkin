@@ -9,8 +9,7 @@ const pageSize = 15;
 let allMeetings = [];
 let currentPage = 1;
 const startKey = (m) => m.startTime;
-// 全部會議放在同一個清單：進行中與即將舉行的在前（由近到遠），已結束的在後（由新到舊）。
-// 每張卡片本身會標示會議狀態。
+// 還沒結束的在前（由近到遠），已結束的在後（由新到舊）
 function sortedMeetings() {
   const active = allMeetings
     .filter((m) => getAccess(m) !== 'closed')

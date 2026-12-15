@@ -24,7 +24,7 @@ function requireLogin() {
   location.replace('./');
   return false;
 }
-// 清除瀏覽器裡的登入資料。真正的登入狀態在伺服器簽發的 HttpOnly cookie，登出時要一併請伺服器清除。
+// 真正的登入狀態在 HttpOnly cookie，登出時要請伺服器清掉
 function clearDesktopSession() {
   ['meetingLoginUser', 'meetingFlash'].forEach((key) => sessionStorage.removeItem(key));
 }
@@ -61,7 +61,7 @@ function setPageBusy(isBusy, message = '資料載入中…') {
   }
 }
 
-// 部門、人員名單這種不常變的資料，同一頁只抓一次
+// 部門、人員這種不常變的資料，同一頁只抓一次
 const apiCache = new Map();
 function cachedApi(url) {
   if (!apiCache.has(url)) apiCache.set(url, apiJson(url));
@@ -230,14 +230,10 @@ function meetingCard(m, mode = 'sign') {
   return `<article class="meeting-card"><div><h3>${esc(m.name)}</h3><div class="meeting-meta"><span>📅 ${m.date} ${m.start}-${m.end}</span><span>📍 ${esc(m.location || '無')}</span><span>主持人：${esc(hosts)}</span></div><div class="tags">${stateTag}${m.relation === 'host' ? '' : `<span class="tag ${m.relation}">${relationText}</span>`}</div></div><div class="meeting-card-actions"><a class="btn btn-primary" href="${href}">${buttonText}</a>${deleteButton}</div></article>`;
 }
 
-// 出席統計規則：
-//   固定名單會議：應到人數 = 參與名單人數，出席率 = 名單內實到 ÷ 名單人數。
-//   開放非名單人員加入：沒有應到人數與出席率，只統計實到人數。
+// 固定名單：出席率 = 受邀者實到 ÷ 受邀人數；開放加入的會議只算實到人數
 function attendanceSummary(m, rows) {
-  // 有簽到時間才算出席；資料庫不允許沒有簽到時間的出席紀錄。
   const present = (r) => !!r.in;
   if (m.walkIn) return { open: true, attended: rows.filter(present).length };
-  // 出席率的分母只算受邀者；現場加入的院內人員與訪客都不計入。
   const listed = rows.filter((r) => r.source === 'invited');
   const attended = listed.filter(present).length,
     expected = listed.length;
@@ -266,7 +262,7 @@ function currentEmpNo() {
   return getUser().empNo || '';
 }
 
-// 90 分鐘閒置自動登出（所有登入後頁面共用）
+// 閒置 90 分鐘自動登出
 (function setupIdleLogout() {
   if (!LOGIN_PAGES.has(currentPageName()) || !sessionStorage.getItem('meetingLoginUser')) return;
   const IDLE_MS = 90 * 60 * 1000;

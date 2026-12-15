@@ -2,8 +2,7 @@ initShell();
 const attendanceParams = new URLSearchParams(location.search);
 const meetingNo = attendanceParams.get('no');
 const returnSource = (attendanceParams.get('from') || '').trim().toLowerCase();
-// originals：載入時每一列的原始值。存檔時只送出有改過的列，並附上原始值，
-// 讓後端確認這段期間沒有人改過（例如本人用手機簽到），避免用過期的畫面蓋掉新紀錄。
+// 存檔時只送有改的列，並附上原本的值，讓後端確認期間沒人用手機簽到過
 const snapshot = (r) => ({
   in: r.in,
   out: r.out,
@@ -52,9 +51,7 @@ async function getUsers(departmentId) {
     );
   return await usersByDepartment.get(departmentId);
 }
-// 標記為出席（選「出席」或指定代簽人）但還沒有簽到時間時，以現在時間作為簽到時間。
-// 沒有簽到時間的出席紀錄存不進資料庫，不能只在畫面上顯示出席。
-// 未出席原因只給沒來的人填；一標記出席就清空並鎖住（後端也會清掉）。
+// 改成出席但沒有簽到時間時，用現在時間；出席的人不用填未出席原因
 function lockReason(tr, row, locked) {
   row.reason = locked ? '' : row.reason;
   const input = tr.querySelector('input[data-k="reason"]');

@@ -74,7 +74,6 @@ internal static class AuthEndpoints
                 }
                 LoginThrottle.Reset(account);
 
-                // 科別名稱、職稱
                 var department = "";
                 var title = "";
                 await using (var userCommand = new SqlCommand("SELECT DPCNM, DUTNM FROM dbo.UserInfo WHERE SNTOPID = @EmpNo", connection))

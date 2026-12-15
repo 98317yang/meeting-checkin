@@ -1,18 +1,16 @@
 /*
-  Meeting check-in system: demo data
+  會議簽到系統：示範資料（人名、單位、會議室都是虛構的）
 
-  All people, departments and rooms below are fictional.
-  Employees and rooms are added only if missing; demo meetings are created only when
-  the meeting table is empty. Re-running the script is safe and keeps your own data.
+  員工和會議室只補沒有的；會議表是空的才建示範會議。可以重複執行。
 
-  Demo logins (account / password):
-    DEMO01 / Demo@1234   王小明, Information Office (use this one to create meetings)
-    DEMO02 / Demo@1234   林雅婷, Nursing Department
-    DEMO03 / Demo@1234   陳志豪, Internal Medicine
+  示範帳號（帳號 / 密碼）：
+    DEMO01 / Demo@1234   王小明，資訊室（用這個建立會議）
+    DEMO02 / Demo@1234   林雅婷，護理部
+    DEMO03 / Demo@1234   陳志豪，內科部
 */
 
 SET NOCOUNT ON;
--- Required for filtered indexes; sqlcmd turns QUOTED_IDENTIFIER off by default.
+-- 篩選索引需要（sqlcmd 預設是關的）
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 GO
@@ -20,7 +18,7 @@ GO
 USE LineDB;
 GO
 
--- Employees: rows that already exist (by SNTOPID) are skipped, so re-running only adds new ones.
+-- 員工：已經有的就跳過
 INSERT dbo.UserInfo (SNTOPID, CNM, DPID, DPCNM, DUTNM)
 SELECT v.SNTOPID, v.CNM, v.DPID, v.DPCNM, v.DUTNM
 FROM (VALUES
@@ -179,11 +177,11 @@ WHERE NOT EXISTS (SELECT 1 FROM dbo.room AS r WHERE r.room_id = v.room_id);
 PRINT CONCAT('LineMeeting: ', @@ROWCOUNT, ' room(s) added.');
 GO
 
--- Four demo meetings relative to the day you run this script:
---   1) today, now-1h to now+1h  -> sign-in is open right away
---   2) yesterday, finished      -> shows a completed attendance sheet (with a proxy sign-in)
---   3) next week                -> upcoming, open to unlisted participants
---   4) yesterday, finished, open -> one invited employee, one walk-in employee and one guest
+-- 四場示範會議，時間以執行當下為準：
+--   1) 今天，進行中，可以直接簽到
+--   2) 昨天，已結束，有完整的簽到單（含代簽）
+--   3) 下週，開放非名單人員加入
+--   4) 昨天，已結束，開放式會議，有受邀、現場加入、訪客各一
 IF NOT EXISTS (SELECT 1 FROM dbo.meeting)
 BEGIN
     DECLARE @Now      DATETIME2(0) = GETDATE();
@@ -191,8 +189,7 @@ BEGIN
     DECLARE @Yday     DATETIME2(0) = DATEADD(HOUR, 14, CAST(CAST(DATEADD(DAY, -1, @Now) AS DATE) AS DATETIME2(0)));
     DECLARE @NextWeek DATETIME2(0) = DATEADD(HOUR, 10, CAST(CAST(DATEADD(DAY, 7, @Now) AS DATE) AS DATETIME2(0)));
 
-    -- meeting_no = yyyyMM of the start time + 4-digit serial, same format the app uses.
-    -- The app numbers new meetings from the month's highest serial, so these do not collide.
+    -- 會議編號和程式一樣是「年月 + 4 碼流水號」
     DECLARE @M1 VARCHAR(20) = CONVERT(CHAR(6), @Today, 112) + '0001';
     DECLARE @M2 VARCHAR(20) = CONVERT(CHAR(6), @Yday, 112) + '0002';
     DECLARE @M3 VARCHAR(20) = CONVERT(CHAR(6), @NextWeek, 112) + '0003';
@@ -221,7 +218,7 @@ BEGIN
          'M-' + LOWER(REPLACE(CONVERT(VARCHAR(36), NEWID()), '-', '')),
          N'示範資料：已結束的開放式會議，有名單外人員與訪客簽到，不計算出席率。', 1, 0, '10001');
 
-    -- Invited participants (source = 1); hosts are always on their own meeting's list.
+    -- 受邀名單（source = 1），主持人也在名單上
     INSERT dbo.participant (meeting_no, source, emp_no, create_user)
     SELECT m.meeting_no, 1, p.emp_no, m.create_user
     FROM (VALUES
@@ -232,23 +229,22 @@ BEGIN
          ) AS p (meeting_no, emp_no)
     JOIN dbo.meeting AS m ON m.meeting_no = p.meeting_no;
 
-    -- 40002 did not attend yesterday's meeting; the host recorded why.
+    -- 40002 昨天沒來，主持人填了原因
     UPDATE dbo.participant SET reason = N'公假'
     WHERE meeting_no = @M2 AND emp_no = '40002';
 
-    -- Open meeting: an employee who was not invited and joined on the spot (source = 2) ...
+    -- 開放式會議：現場加入的院內人員（source = 2）
     INSERT dbo.participant (meeting_no, source, emp_no, create_user, create_time)
     VALUES (@M4, 2, '60002', '60002', DATEADD(MINUTE, 5, @Yday2));
 
-    -- ... and a guest who registered with their LINE account (source = 3).
+    -- 和用 LINE 登記的訪客（source = 3）
     INSERT dbo.participant
         (meeting_no, source, guest_key, guest_name, guest_org, guest_title, create_time)
     VALUES (@M4, 3, 'G0000000000000demo1', N'趙子琳', N'示範顧問公司', N'顧問', DATEADD(MINUTE, 1, @Yday2));
 
-    -- Sign-in records point at a participant row, never at a name.
-    -- Yesterday: most people signed in/out; 30001 was signed in by 20001 (proxy); 40002 absent.
-    -- Yesterday (open meeting): the host, the walk-in and the guest attended; 60001 was absent.
-    -- Today: two people have already signed in.
+    -- 昨天：30001 由 20001 代簽，40002 沒來
+    -- 昨天的開放式會議：60001 沒來
+    -- 今天：已經有兩個人簽到
     INSERT dbo.attendance
         (participant_id, in_time, out_time, proxy_emp_no, update_user, update_time)
     SELECT p.participant_id, v.in_time, v.out_time, v.proxy_emp_no, v.update_user, v.in_time

@@ -2,9 +2,7 @@ namespace MeetingCheckin;
 
 internal static class QrToken
 {
-    // QR token 格式「M- + 32 碼 MD5 十六進位」是醫院既有系統的規格，沿用以保持相容。
-    // 這裡的 MD5 只是把內容轉成固定長度，不是拿來保護資料：無法被猜到的部分來自
-    // Guid.NewGuid() 的隨機值（122 位元），所以不會因為 MD5 的碰撞弱點而能被推算。
+    // 格式「M- + 32 碼 MD5」沿用醫院原本的規格；猜不到是靠 Guid 的隨機值，MD5 只是轉成固定長度
     internal static string NewToken(string meetingNo)
     {
         var raw = $"{meetingNo}|{Guid.NewGuid():N}";

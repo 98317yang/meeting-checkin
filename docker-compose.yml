@@ -1,11 +1,8 @@
-# Local SQL Server with the mock databases.
-#
-#   1. cp .env.example .env   and set MSSQL_SA_PASSWORD / APP_DB_PASSWORD
+# 本機的 SQL Server 和模擬資料庫
+#   1. cp .env.example .env，填 MSSQL_SA_PASSWORD 和 APP_DB_PASSWORD
 #   2. docker compose up -d
-#   3. docker compose logs db-init     (should end with "Database ready.")
-#
-# Apple Silicon: SQL Server only ships amd64 images. Enable
-# Docker Desktop > Settings > General > "Use Rosetta for x86_64/amd64 emulation".
+#   3. docker compose logs db-init，最後出現 "Database ready." 就好了
+# Apple Silicon 要在 Docker Desktop > Settings > General 打開 Rosetta（SQL Server 只有 amd64 映像檔）
 
 services:
   db:
@@ -28,8 +25,7 @@ services:
       retries: 20
       start_period: 30s
 
-  # Runs once: creates the databases, tables, procedures, app login and demo data.
-  # Both scripts are idempotent, so `docker compose up` again is safe.
+  # 建資料庫、資料表、帳號和示範資料，重複執行也沒關係
   db-init:
     image: mcr.microsoft.com/mssql/server:2022-latest
     platform: linux/amd64

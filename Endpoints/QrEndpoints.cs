@@ -33,9 +33,7 @@ internal static class QrEndpoints
             return Results.File(png, "image/png");
         });
 
-        // 重新產生 QR Code：QR Code 被拍照外流時，主持人可以讓舊碼立即失效。
-        // 已用舊碼取得的手機憑證也會一起失效（MobileSession.CheckAsync 會比對目前的 QR Token），
-        // 現場的人重新掃描新的 QR Code 即可；已完成的簽到紀錄不受影響。
+        // QR Code 外流時重新產生，舊碼和用舊碼拿到的手機憑證都會失效
         app.MapPost("/api/meetings/{meetingNo}/qr-code/regenerate", async (string meetingNo, ClaimsPrincipal principal, IConfiguration configuration) =>
         {
             var user = RequestHelper.GetEmpNo(principal);

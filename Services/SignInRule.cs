@@ -1,15 +1,15 @@
 namespace MeetingCheckin;
 
-// 簽到／簽退的時間規則。開放與截止時間由設定檔決定（Program.cs 啟動時讀入）。
+// 簽到、簽退的時間規則（分鐘數在 appsettings.json 的 SignIn 設定）
 public static class SignInRule
 {
-    // 開始前幾分鐘開放簽到（0 表示開始時間才開放）。
+    // 開始前幾分鐘開放簽到
     public static int OpenMinutesBeforeStart { get; set; }
 
-    // 會議結束後幾分鐘內仍可簽退（結束後不能再簽到）。
+    // 結束後幾分鐘內還能簽退
     public static int CloseMinutesAfterEnd { get; set; } = 30;
 
-    // 回傳不能操作的原因；可以操作時回傳 null。action 為 "signin" 或 "signout"。
+    // 不能簽到／簽退時回傳原因，可以的話回傳 null
     public static string? CheckTime(string action, DateTime start, DateTime end, DateTime now)
     {
         var openAt = start.AddMinutes(-OpenMinutesBeforeStart);

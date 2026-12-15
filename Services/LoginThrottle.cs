@@ -1,8 +1,7 @@
 namespace MeetingCheckin;
 
-// 登入失敗次數限制：同一帳號 15 分鐘內失敗 5 次，就暫停登入，直到這 15 分鐘結束。
-// 只計算失敗、以帳號為單位（電腦登入與 LINE 綁定共用），不分帳號是否存在，
-// 因此無法藉由回應判斷帳號是否存在。紀錄放在記憶體中，伺服器重啟後歸零，適用單一伺服器。
+// 同一帳號 15 分鐘內登入失敗 5 次就先鎖住（電腦登入和 LINE 綁定共用）
+// 紀錄放在記憶體，只適用單一伺服器
 public static class LoginThrottle
 {
     public const int MaxFailures = 5;
@@ -27,7 +26,7 @@ public static class LoginThrottle
             _ => (1, now),
             (_, entry) => now - entry.FirstFailure > Window ? (1, now) : (entry.Count + 1, entry.FirstFailure));
 
-        // 有人用大量不同帳號嘗試時，順手清掉已過期的紀錄，避免記憶體一直成長。
+        // 紀錄太多時清掉過期的
         if (_failures.Count > 10_000)
             foreach (var (key, entry) in _failures)
                 if (now - entry.FirstFailure > Window) _failures.TryRemove(key, out _);

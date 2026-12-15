@@ -1,10 +1,9 @@
 namespace MeetingCheckin;
 
-// 修改、刪除會議的限制。SaveMeeting 與刪除 API 從資料庫讀出現況後交給這裡判斷，
-// 規則集中在一處，也方便單元測試。違反規則時回傳錯誤訊息，沒問題回傳 null。
+// 修改、刪除會議的限制，違反時回傳錯誤訊息，沒問題回傳 null
 public static class MeetingRule
 {
-    // 編輯頁送回開啟當下的版本（rowversion）。不同代表期間有人存過，避免後存的人覆蓋前一個人。
+    // 版本不同代表打開編輯頁之後有人存過
     public static string? CheckVersion(string? submittedVersion, string currentVersion)
     {
         if (string.IsNullOrWhiteSpace(submittedVersion))
@@ -16,9 +15,7 @@ public static class MeetingRule
 
     public static bool HasEnded(DateTime originalEnd, DateTime now) => now > originalEnd;
 
-    // 會議本身的欄位：
-    //  - 已有人簽到：不能改日期，否則簽到時間會跟著被搬到另一天。
-    //  - 會議結束後：主持人、開放設定鎖定（名稱、時間、地點、備註仍可修改）。
+    // 有人簽到後不能改日期；會議結束後不能改主持人和開放設定
     public static string? CheckMeetingFields(
         bool hasAttendance,
         DateTime originalStart,
@@ -44,10 +41,10 @@ public static class MeetingRule
         return null;
     }
 
-    // 會議結束後，受邀名單不能再增減。
+    // 會議結束後名單不能再改
     public static string? CheckInvitedList(bool meetingEnded, IReadOnlySet<string> existingInvited, IReadOnlySet<string> submittedInvited) =>
         meetingEnded && !submittedInvited.SetEquals(existingInvited) ? "會議已結束，不能修改參與名單。" : null;
 
-    // 只有建立者能刪除，而且已有人簽到的會議不能刪除，避免簽到紀錄跟著從畫面消失。
+    // 只有建立者能刪，有人簽到就不能刪
     public static bool CanDelete(bool isCreator, bool hasAttendance) => isCreator && !hasAttendance;
 }

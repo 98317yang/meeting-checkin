@@ -12,8 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace MeetingCheckin.IntegrationTests;
 
-// 整合測試會啟動整個系統並連到真的 SQL Server，也會寫入測試用的會議與簽到紀錄。
-// 為了不弄亂示範資料，預設跳過；設定 RUN_INTEGRATION_TESTS=1 才執行（CI 每次都用全新的資料庫）。
+// 整合測試會寫入真的資料庫，預設跳過，設定 RUN_INTEGRATION_TESTS=1 才執行
 public sealed class IntegrationFactAttribute : FactAttribute
 {
     public IntegrationFactAttribute()
@@ -23,8 +22,7 @@ public sealed class IntegrationFactAttribute : FactAttribute
     }
 }
 
-// 用 WebApplicationFactory 在記憶體中啟動整個系統：路由、登入驗證、中介層、資料庫都是真的。
-// 連線字串與正式執行相同，來自環境變數（CI）或 user-secrets（本機）。
+// 在記憶體裡啟動整個系統，連線字串和平常一樣來自環境變數或 user-secrets
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder) => builder.UseEnvironment("Development");
@@ -35,8 +33,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         HandleCookies = true,   // 像瀏覽器一樣保存登入 Cookie
     });
 
-    // 正式流程中，手機憑證是 LINE 驗證身分後由系統簽發；測試環境無法登入 LINE，
-    // 因此直接用系統自己的簽發函式產生，之後的簽到、檢查、寫入流程都和正式環境相同。
+    // 測試時沒辦法登入 LINE，直接產生手機憑證
     public string CreateMobileSession(string empNo, string meetingNo, string qrToken, DateTime meetingEnd) =>
         MobileSession.Create(
             Services.GetRequiredService<IDataProtectionProvider>(), false, empNo, meetingNo, qrToken, meetingEnd);

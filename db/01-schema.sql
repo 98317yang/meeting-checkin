@@ -1,20 +1,16 @@
 /*
-  Meeting check-in system: local mock database (schema)
+  會議簽到系統：本機用的資料庫結構
 
-  The original system ran against a hospital's internal databases, which are not
-  available outside that environment. This script recreates only the tables and
-  stored procedures the application uses, so the project can run locally.
+  原本的系統接醫院內部的資料庫，這裡只建出程式會用到的資料表和預存程序。
+    LineDB       模擬醫院的員工資料和登入（沿用原本的欄位名稱）
+    LineMeeting  這個系統自己的資料：會議、名單、簽到、會議室
 
-    LineDB       employee directory + login (mock of the hospital's HR/LINE data)
-    LineMeeting  meetings, participants, attendance, meeting rooms
-
-  The script is idempotent: running it again does not drop existing data.
-  Run with sqlcmd and pass the app login password as a variable:
+  可以重複執行，不會刪掉已有的資料。執行方式：
     sqlcmd ... -v APP_DB_PASSWORD="..." -i 01-schema.sql
 */
 
 SET NOCOUNT ON;
--- Required for filtered indexes; sqlcmd turns QUOTED_IDENTIFIER off by default.
+-- 篩選索引需要（sqlcmd 預設是關的）
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 GO
@@ -24,14 +20,11 @@ GO
 IF DB_ID(N'LineMeeting') IS NULL CREATE DATABASE LineMeeting;
 GO
 
-/* ===================================================================== */
-/*  LineDB                                                               */
-/* ===================================================================== */
+-- ===== LineDB =====
 USE LineDB;
 GO
 
--- Employee directory. Column names follow the original HR view
--- (SNTOPID = employee no., CNM = name, DPID/DPCNM = department, DUTNM = job title).
+-- 員工資料：SNTOPID 員工編號、CNM 姓名、DPID/DPCNM 單位、DUTNM 職稱
 IF OBJECT_ID(N'dbo.UserInfo', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.UserInfo
@@ -49,7 +42,7 @@ BEGIN
 END
 GO
 
--- Login accounts. Passwords are stored as salted SHA-256 hashes, never as plain text.
+-- 登入帳號，密碼存加鹽的 SHA-256 雜湊
 IF OBJECT_ID(N'dbo.LoginAccount', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.LoginAccount
@@ -63,7 +56,7 @@ BEGIN
 END
 GO
 
--- Helper used by the seed script (and by you) to set or reset a password.
+-- 設定或重設密碼
 CREATE OR ALTER PROCEDURE dbo.SetLoginPassword
     @Account  NVARCHAR(50),
     @SNTOPID  VARCHAR(20),
@@ -86,8 +79,7 @@ BEGIN
 END
 GO
 
--- Same signature as the hospital's procedure the app calls.
--- Output: @RetuenMsg starts with 'True' or 'False' (spelling kept from the original interface).
+-- 參數和醫院原本的預存程序一樣；@RetuenMsg 以 True / False 開頭（拼字照原本的）
 CREATE OR ALTER PROCEDURE dbo.Login_Check
     @LogAccount NVARCHAR(100),
     @LogPASS    NVARCHAR(200),
@@ -118,20 +110,17 @@ BEGIN
            @opid = u.SNTOPID
     FROM dbo.UserInfo AS u
     WHERE u.SNTOPID = @EmpNo;
-    -- @idno (national ID) is intentionally never returned by this mock.
+    -- 身分證字號（@idno）不回傳
 END
 GO
 
--- 將 LINE 使用者代號綁定到員工編號。一個 LINE 帳號只能對應一位員工，
--- 因此改綁時先清除舊的對應。應用程式帳號對 dbo.UserInfo 只有 SELECT，
--- 所有寫入都經由這個預存程序（依 SQL Server 所有權鏈結取得權限）。
+-- 把 LINE 使用者代號綁到員工，一個 LINE 帳號只對應一位員工，改綁時先清掉舊的
 CREATE OR ALTER PROCEDURE dbo.BindLineUser
     @LineUserID NVARCHAR(100),
     @EmpNo VARCHAR(20)
 AS
 BEGIN
     SET NOCOUNT ON;
-    -- 任何錯誤都讓整個交易回復，不會留下未結束的交易。
     SET XACT_ABORT ON;
 
     SET @LineUserID = NULLIF(LTRIM(RTRIM(@LineUserID)), N'');
@@ -169,9 +158,7 @@ BEGIN
 END
 GO
 
-/* ===================================================================== */
-/*  LineMeeting                                                          */
-/* ===================================================================== */
+-- ===== LineMeeting =====
 USE LineMeeting;
 GO
 
@@ -290,9 +277,7 @@ BEGIN
 END
 GO
 
-/* ===================================================================== */
-/*  Application login (least privilege, instead of using sa)             */
-/* ===================================================================== */
+-- ===== 程式用的資料庫帳號（不用 sa，只給需要的權限） =====
 USE master;
 GO
 
@@ -306,7 +291,7 @@ USE LineDB;
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'meeting_app')
     CREATE USER meeting_app FOR LOGIN meeting_app;
--- Read the directory and run the two procedures; no direct access to password hashes.
+-- 只能讀員工資料、執行預存程序，讀不到密碼雜湊
 GRANT SELECT ON dbo.UserInfo TO meeting_app;
 GRANT EXECUTE ON dbo.Login_Check TO meeting_app;
 GRANT EXECUTE ON dbo.BindLineUser TO meeting_app;

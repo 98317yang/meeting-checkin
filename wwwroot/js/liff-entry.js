@@ -51,7 +51,7 @@ function authorize(token, idToken) {
   }).then(readJson);
 }
 
-// 僅在會議不開放名單外人員時出現：必須先綁定院內身分才能進入。
+// 沒綁定的人進不開放的會議時，先綁定院內帳號
 function showBindForm(token, idToken, message) {
   content.innerHTML = `
         <section class="mobile-section">
@@ -99,8 +99,7 @@ function showBindForm(token, idToken, message) {
   });
 }
 
-// LIFF URL 上的參數會先被收進 liff.state，由 liff.init() 轉址還原，
-// 因此一定要等 init 完成後才讀取；若轉址尚未完成，則自行從 liff.state 取出。
+// LIFF 會把網址參數放進 liff.state，init 轉址還沒完成時要自己取出來
 function readMeetingParams() {
   const search = new URLSearchParams(location.search);
   const state = search.get('liff.state');
@@ -118,7 +117,7 @@ async function start() {
     const token = (params.get('token') || '').trim();
     if (type !== 'meeting' || !token) throw new Error('QR Code 缺少會議識別資料。');
 
-    // 在 LINE 外的瀏覽器開啟時，先導向 LINE 登入再回到原網址。
+    // 不是在 LINE 裡開的，先去 LINE 登入
     if (!liff.isLoggedIn()) {
       setStatus('正在前往 LINE 登入…');
       liff.login({ redirectUri: location.href });
@@ -132,7 +131,6 @@ async function start() {
     try {
       enterMeeting(await authorize(token, idToken), token);
     } catch (error) {
-      // 未綁定院內身分，且此會議不開放名單外人員：提供綁定流程。
       if (error.code === 'ACCOUNT_NOT_LINKED') {
         showBindForm(token, idToken, error.message);
         return;

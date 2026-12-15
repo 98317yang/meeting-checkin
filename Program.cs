@@ -1,6 +1,5 @@
 var builder = WebApplication.CreateBuilder(args);
-// 手機簽到憑證（X-Meeting-Session）用 DataProtection 加密。金鑰固定存在設定的資料夾：
-// 容器重建或程式重新部署後金鑰還在，已掃碼的人不必重掃；多台主機時把這個路徑指到共用資料夾即可。
+// 手機簽到憑證的加密金鑰存在檔案裡，重新部署後已掃碼的人不用重掃
 var keysPath = builder.Configuration["DataProtection:KeysPath"];
 builder.Services.AddDataProtection()
     .SetApplicationName("MeetingCheckin")
@@ -9,8 +8,7 @@ builder.Services.AddDataProtection()
 builder.Services.AddResponseCompression(options => options.EnableForHttps = true);
 builder.Services.AddHttpClient();
 
-// 電腦版登入使用 HttpOnly cookie：登入成功後由伺服器簽發，前端 JavaScript 讀不到也改不了。
-// 電腦版 API 一律從 cookie 取得目前使用者，不再相信網址或請求內容帶來的員工編號。
+// 電腦版用 HttpOnly cookie 登入，API 只從 cookie 拿員工編號
 builder.Services
     .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
@@ -19,10 +17,10 @@ builder.Services
         options.Cookie.HttpOnly = true;
         options.Cookie.SameSite = SameSiteMode.Strict;
         options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-        // 與前端「閒置 90 分鐘自動登出」一致；有操作就往後延長。
+        // 和前端閒置 90 分鐘登出一致
         options.ExpireTimeSpan = TimeSpan.FromMinutes(90);
         options.SlidingExpiration = true;
-        // API 不轉址到登入頁，直接回 401 / 403，由前端決定怎麼處理。
+        // API 不轉址，直接回 401 / 403
         options.Events.OnRedirectToLogin = context =>
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -34,21 +32,17 @@ builder.Services
             return context.Response.WriteAsJsonAsync(new { success = false, code = "FORBIDDEN", message = "您沒有權限執行此操作。" });
         };
     });
-// 預設所有 API 都要登入；不需要登入的（登入本身、LINE 與手機簽到流程）才逐一標記 AllowAnonymous。
-// 之後新增的 API 若忘了設定，也會是「需要登入」，而不是不小心對外開放。
+// 預設都要登入，不用登入的 API 自己加 AllowAnonymous，忘了加也不會不小心對外開放
 builder.Services.AddAuthorization(options =>
     options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 var app = builder.Build();
 
-// 開始前幾分鐘開放簽到（SignIn:OpenMinutesBeforeStart，0 表示開始時間才開放）。
 SignInRule.OpenMinutesBeforeStart = Math.Clamp(app.Configuration.GetValue("SignIn:OpenMinutesBeforeStart", 0), 0, 240);
-// 會議結束後幾分鐘內仍可掃碼進入與簽退（SignIn:CloseMinutesAfterEnd，預設 30）。結束後不能再簽到。
 SignInRule.CloseMinutesAfterEnd = Math.Clamp(app.Configuration.GetValue("SignIn:CloseMinutesAfterEnd", 30), 0, 240);
 
 app.UseResponseCompression();
 
-// 開發測試端點（/api/dev/*）可以直接指定員工編號取得手機簽到身分，只給開發者在本機使用。
-// 經過 ngrok 等反向代理轉發的請求，連線來源同樣是本機，因此不能只看 IP，要另外檢查轉發標頭與 Host。
+// /api/dev/* 可以直接指定員工編號，只能在本機用（經過 ngrok 的請求也要擋掉）
 app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api/dev") && !RequestHelper.IsLocalRequest(context))
@@ -63,7 +57,7 @@ app.Use(async (context, next) =>
 {
     var path = context.Request.Path;
 
-    // LINE / LIFF 行動流程在外網可使用。
+    // 手機簽到流程在外網也能用
     if (RequestHelper.IsPublicPath(path))
     {
         await next();
@@ -76,7 +70,6 @@ app.Use(async (context, next) =>
         return;
     }
 
-    // API 一律由後端拒絕，不能只靠前端隱藏按鈕。
     if (path.StartsWithSegments("/api"))
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -90,7 +83,7 @@ app.Use(async (context, next) =>
         return;
     }
 
-    // 外網直接開首頁或其他管理頁時，不提供電腦端登入 / 管理介面。
+    // 外網開管理頁面時顯示說明
     context.Response.StatusCode = StatusCodes.Status403Forbidden;
     context.Response.ContentType = "text/html; charset=utf-8";
     await context.Response.WriteAsync("""
@@ -125,8 +118,7 @@ app.UseStaticFiles(new StaticFileOptions
 {
     OnPrepareResponse = context =>
     {
-        // LIFF/LINE 內建瀏覽器容易快取 HTML。HTML 一律要求重新驗證，
-        // 避免已部署新版但手機仍載入舊 mobile.html / liff-entry.html。
+        // LINE 內建瀏覽器很會快取 HTML，一律不快取
         if (context.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
         {
             context.Context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate, max-age=0";
@@ -136,23 +128,19 @@ app.UseStaticFiles(new StaticFileOptions
         else
         {
             var extension = Path.GetExtension(context.File.Name).ToLowerInvariant();
-            // JS / CSS 每次都向伺服器確認是否有新版；沒變時只回 304，幾乎沒有成本。
-            // 這樣部署新版後瀏覽器一定會拿到新檔，不必再靠手動更新網址上的版本字串，
-            // 也不會出現「HTML 是新的、JS 還是舊的」的情況。
+            // JS、CSS 每次都確認有沒有新版（沒變只回 304）
             if (extension is ".js" or ".css")
                 context.Context.Response.Headers.CacheControl = "no-cache";
-            // 圖片很少更動，快取 7 天。
             else if (extension is ".png" or ".jpg" or ".jpeg" or ".webp")
                 context.Context.Response.Headers.CacheControl = "public, max-age=604800";
         }
     }
 });
 
-// 放在靜態檔案之後：網頁、JS、CSS 不需要登入就能載入，API 才檢查身分。
+// 放在靜態檔案後面：頁面不用登入就能載入，API 才檢查
 app.UseAuthentication();
 app.UseAuthorization();
 
-// 各功能的 API 分別定義在 Endpoints 資料夾。
 app.MapSystemEndpoints();
 app.MapAuthEndpoints();
 app.MapDirectoryEndpoints();
@@ -176,15 +164,14 @@ app.MapFallback(async context =>
         return;
     }
 
-    // SendFileAsync 不會自動帶 Content-Type，明確指定 HTML 與 UTF-8，避免中文亂碼。
+    // SendFileAsync 不會帶 Content-Type，不指定中文會亂碼
     context.Response.ContentType = "text/html; charset=utf-8";
     await context.Response.SendFileAsync(
         Path.Combine(app.Environment.WebRootPath, "index.html"));
 })
-// 根路徑「/」與不存在的頁面都會落到這裡並回傳登入頁，所以不能要求登入，
-// 否則還沒登入的人連登入頁都看不到。這裡只回傳登入頁或 404 訊息，不含任何資料。
+// 回傳的是登入頁，所以不能要求登入
 .AllowAnonymous();
 app.Run();
 
-// 讓整合測試（WebApplicationFactory）可以啟動這個程式。
+// 給整合測試用
 public partial class Program;

@@ -14,7 +14,7 @@ initShell();
     isLoadingStats = true;
     try {
       const result = await apiJson(`api/meetings/${encodeURIComponent(meetingNo)}/attendance`);
-      // 固定名單會議只統計名單內的人，和簽到名單、會議資料頁的規則一致。
+      // 固定名單會議不算訪客
       const rows = meeting.walkIn ? result.rows : result.rows.filter((r) => r.source !== 'guest');
       signedInCount.textContent = rows.filter((x) => x.in).length;
       signedOutCount.textContent = rows.filter((x) => x.out).length;
@@ -50,7 +50,7 @@ initShell();
       qrImage.style.opacity = state === 'closed' ? '.35' : '';
       regenerateButton.hidden = state === 'closed';
     };
-    // QR Code 外流時讓舊碼失效。舊碼與用舊碼進入的手機畫面都會失效，現場的人重新掃描即可。
+    // QR Code 外流時讓舊碼失效
     regenerateButton.addEventListener('click', async () => {
       if (
         !(await showConfirm(

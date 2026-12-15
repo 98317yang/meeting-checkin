@@ -278,7 +278,7 @@ async function initialize() {
         .filter((x) => x.source === 'invited' && !currentHosts.has(x.empNo))
         .forEach((x) => selected.set(x.empNo, x));
       await renderSelected();
-      // 依會議狀態鎖定欄位。後端也會檢查，這裡是讓使用者一開始就知道哪些不能改。
+      // 先鎖住不能改的欄位（後端也會檢查）
       const locks = [];
       if (existing.hasAttendance) {
         meetingDate.disabled = true;

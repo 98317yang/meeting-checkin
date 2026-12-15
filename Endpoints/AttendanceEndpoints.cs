@@ -55,7 +55,7 @@ internal static class AttendanceEndpoints
 
                 foreach (var row in request.Rows ?? [])
                 {
-                    // 只有名單上的人可以有簽到紀錄；找不到就代表前端送來的資料與名單不符。
+                    // 只有名單上的人可以有簽到紀錄
                     var participantId = await ParticipantHelper.FindParticipantId(connection, tx, meetingNo, row.RowKey)
                         ?? throw new InvalidOperationException("此人員不在本次會議名單中，無法修改簽到資料。");
 
@@ -64,17 +64,16 @@ internal static class AttendanceEndpoints
                     if (signIn.HasValue && signOut.HasValue && signOut < signIn)
                         throw new InvalidOperationException("簽退時間不可早於簽到時間。");
 
-                    // 指定了代簽人卻沒有簽到時間：以前會被當成未簽到而直接刪掉，現在明確擋下。
+                    // 有代簽人就一定要有簽到時間
                     if (!signIn.HasValue && !string.IsNullOrWhiteSpace(row.ProxyEmpNo))
                         throw new InvalidOperationException("已指定代簽人的人員必須填寫簽到時間。");
 
-                    // 先鎖定並讀出資料庫目前的值，再決定要刪除、更新或新增。
                     DateTime? currentIn = null;
                     DateTime? currentOut = null;
                     string currentProxy = "";
                     string currentReason = "";
                     var exists = false;
-                    // 簽到時間在 attendance，未出席原因在 participant，兩邊一起鎖定讀出。
+                    // 先鎖住讀出目前的值（簽到時間在 attendance，未出席原因在 participant）
                     const string currentSql = """
                         SELECT a.in_time, a.out_time, a.proxy_emp_no, p.reason
                         FROM dbo.participant AS p WITH (UPDLOCK, HOLDLOCK)
@@ -95,9 +94,7 @@ internal static class AttendanceEndpoints
                         }
                     }
 
-                    // 樂觀並行控制：前端送回主持人開啟簽到單時看到的值。若資料庫已經不同
-                    // （例如本人剛用手機簽到或簽退），代表畫面上的資料過期，整批存檔取消，
-                    // 避免用舊資料蓋掉新的紀錄。
+                    // 和主持人打開簽到單時的值不一樣，代表期間有人用手機簽到過，整批不存，免得蓋掉
                     if (row.Original is null)
                         throw new InvalidOperationException("簽到單版本過舊，請重新整理頁面後再儲存。");
                     static string Minute(DateTime? value) => value?.ToString("HH:mm") ?? "";
@@ -106,7 +103,7 @@ internal static class AttendanceEndpoints
                         || !Same(currentProxy, row.Original.ProxyEmpNo) || !Same(currentReason, row.Original.Reason))
                         throw new InvalidOperationException("有人員的簽到資料在您開啟簽到單後被更新（例如本人剛用手機簽到或簽退），本次未儲存。請重新整理簽到單後再修改。");
 
-                    // 未出席：刪除簽到紀錄（修改歷程會留下這次刪除），並記錄未出席原因。
+                    // 未出席：刪掉簽到紀錄（歷程會留著），記下原因
                     if (!signIn.HasValue)
                     {
                         await using var absent = new SqlCommand("""

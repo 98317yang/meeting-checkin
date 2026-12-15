@@ -100,7 +100,7 @@ flowchart LR
 | 資料庫 | SQL Server 2022（兩個資料庫，含跨資料庫查詢） |
 | 前端 | 原生 HTML／CSS／JavaScript，無框架 |
 | 外部整合 | LINE LIFF（手機簽到身分）、QRCoder、ClosedXML |
-| 測試與 CI | xUnit 單元測試；整合測試以 WebApplicationFactory 啟動整個系統並連接 SQL Server；GitHub Actions 自動建置、執行建表腳本與全部測試 |
+| 測試與 CI | xUnit、WebApplicationFactory、GitHub Actions |
 | 開發環境 | Docker Compose（SQL Server 與初始化腳本）、.NET user-secrets |
 
 **資料庫結構**（`db/01-schema.sql`）
@@ -108,7 +108,7 @@ flowchart LR
 | 資料庫 | 資料表／程序 | 用途 |
 |---|---|---|
 | LineDB | `UserInfo`、`LoginAccount` | 員工資料、登入帳號（密碼加鹽雜湊） |
-| LineDB | `Login_Check` | 登入驗證 |
+| LineDB | `Login_Check`、`BindLineUser` | 登入驗證、綁定 LINE 帳號 |
 | LineMeeting | `meeting` | 會議資料、QR Token、是否開放加入 |
 | LineMeeting | `participant` | 參與名單（受邀、現場加入、訪客） |
 | LineMeeting | `attendance` | 簽到、簽退、代簽 |
@@ -176,17 +176,17 @@ LineDB 是模擬醫院既有的員工資料庫，沿用原本的欄位名稱；L
 實線為外鍵；虛線為跨資料庫（員工資料在 LineDB）或沒有設外鍵的關聯。
 
 **安全性設計**
-- 所有 SQL 皆使用參數化查詢，防止 SQL Injection
-- 簽到紀錄的新增、修改、刪除都會寫入修改歷程，記錄操作者與來源（簽到單／手機／代簽）
-- 應用程式以最小權限帳號 `meeting_app` 連線，無法直接讀取密碼雜湊
-- 連線字串、LIFF ID 等設定不進版控，使用環境變數或 user-secrets
-- 手機端身分以伺服器簽發的加密 Session 保存，每次操作都比對會議目前的 QR Token 與時間
-- 電腦端以伺服器簽發的 HttpOnly Cookie 驗證身分；所有 API 預設需要登入，只有登入、LINE 與手機簽到相關端點例外
-- 同一帳號 15 分鐘內登入失敗 5 次即暫時鎖定（電腦登入與 LINE 綁定共用計數）
-- 簽到單存檔時比對開啟當下的原始值，若期間有人在手機上簽到或簽退，就拒絕存檔，避免覆蓋新紀錄
+- 所有 SQL 都用參數化查詢
+- 電腦端用伺服器簽發的 HttpOnly Cookie 驗證，API 預設都要登入，只有登入和手機簽到相關的例外
+- 手機端的身分存在伺服器加密的憑證裡，每次操作都比對會議目前的 QR Token 和時間
+- 同一帳號 15 分鐘內登入失敗 5 次就暫時鎖定
+- 程式用最小權限帳號 `meeting_app` 連資料庫，讀不到密碼雜湊
+- 連線字串、LIFF ID 等設定不進版控，用環境變數或 user-secrets
+- 簽到紀錄的每次新增、修改、刪除都寫入修改歷程，記下操作者和來源
 
 **多人同時使用**
-- 會議編號、QR Token 在 Serializable 交易中產生並檢查唯一性；同一場會議的簽到依序處理，避免同一人重複簽到
+- 會議編號、QR Token 在 Serializable 交易中產生；同一個人連按兩次簽到只會成功一次
+- 簽到單存檔時比對打開當下的值，期間有人用手機簽到就不存，避免蓋掉新紀錄
 
 ## 在本機執行
 
@@ -249,7 +249,7 @@ docker exec meeting-checkin-db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U 
 │   ├── LineEndpoints.cs       #   LIFF 驗證、綁定、訪客資料、開發測試端點
 │   ├── QrEndpoints.cs         #   QR Code 圖片與重新產生
 │   ├── DirectoryEndpoints.cs  #   單位、人員、會議室查詢
-│   └── SystemEndpoints.cs     #   健康檢查、院內電腦判斷
+│   └── SystemEndpoints.cs     #   健康檢查
 ├── Services/                  # 業務規則與共用邏輯
 │   ├── SignInRule.cs          #   簽到／簽退時間窗
 │   ├── MeetingRule.cs         #   修改與刪除會議的限制、版本檢查
@@ -259,7 +259,7 @@ docker exec meeting-checkin-db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U 
 │   ├── MobileSession.cs       #   手機簽到憑證的簽發與檢查
 │   └── AttendanceExcel.cs     #   簽到單 Excel
 ├── Data/Db.cs                 # 資料庫連線、修改歷程
-├── Helpers/                   # 台北時間、請求來源判斷
+├── Helpers/                   # 台北時間、請求來源判斷（本機、院內電腦、外網可用路徑）
 ├── Models/                    # API 請求格式、簽到單資料
 ├── tests/
 │   ├── MeetingCheckin.Tests             # 單元測試（業務規則）

@@ -65,8 +65,7 @@ internal static class MeetingEndpoints
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
 
-            // 只有建立者能刪除，而且已有人簽到的會議不能刪除，避免簽到紀錄跟著從畫面上消失。
-            // 刪除是把 deleted 設成 1，資料仍保留在資料庫。
+            // 只把 deleted 設成 1，資料還留著
             const string checkSql = """
                 SELECT m.create_user,
                        CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.participant hp JOIN dbo.attendance ha ON ha.participant_id = hp.participant_id WHERE hp.meeting_no = m.meeting_no) THEN 1 ELSE 0 END AS BIT) AS HasAttendance
@@ -85,7 +84,7 @@ internal static class MeetingEndpoints
                     return Results.BadRequest(new { success = false, message = "已有人簽到的會議不能刪除。" });
             }
 
-            // 條件再寫一次在 UPDATE 裡：檢查與刪除之間若剛好有人簽到，就不會刪到。
+            // UPDATE 再檢查一次，避免檢查完剛好有人簽到
             const string sql = """
                 UPDATE m
                 SET deleted = 1,
@@ -176,7 +175,6 @@ internal static class MeetingEndpoints
             }
             else
             {
-                // 讀出目前的會議狀態並鎖定，用來判斷版本與修改限制。
                 const string checkSql = """
                     SELECT m.version, m.start_time, m.end_time, m.walk_in,
                            m.host1, m.host2, m.host3,
@@ -194,7 +192,6 @@ internal static class MeetingEndpoints
                     if (!await current.ReadAsync())
                         throw new InvalidOperationException("找不到會議，或您沒有修改權限。");
 
-                    // 樂觀並行控制：編輯頁送回開啟時的版本。不同代表這段期間有人存過，避免互相覆蓋。
                     if (MeetingRule.CheckVersion(request.Version, Convert.ToBase64String((byte[])current["version"])) is { } versionProblem)
                         throw new InvalidOperationException(versionProblem);
 
@@ -270,7 +267,7 @@ internal static class MeetingEndpoints
                     throw new InvalidOperationException("會議無法修改，請確認權限或會議是否存在。");
             }
 
-            // 同步受邀名單（Source = 1）。現場加入者（Source = 2）與訪客（Source = 3）不在此頁維護。
+            // 這裡只管受邀名單（source = 1），現場加入和訪客不動
             var existingInvited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var existingWalkIns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             const string existingSql = """
@@ -295,8 +292,7 @@ internal static class MeetingEndpoints
                 throw new InvalidOperationException(listProblem);
             var removedInvited = existingInvited.Where(x => !submittedInvited.Contains(x)).ToList();
 
-            // 已經簽到的人不可從名單移除，避免修改會議時連帶刪掉簽到紀錄。
-            // 資料庫的外來鍵也會擋下這種刪除，這裡先檢查是為了給出看得懂的訊息。
+            // 已簽到的人不能移出名單（外鍵也會擋，這裡是為了給看得懂的訊息）
             if (removedInvited.Count > 0)
             {
                 var signedRemoved = new List<string>();
@@ -346,7 +342,7 @@ internal static class MeetingEndpoints
                         WHERE meeting_no=@MeetingNo AND emp_no=@EmpNo;
                         """;
                 else if (existingWalkIns.Contains(empNo))
-                    // 原本是現場加入的人，主持人這次把他正式加進名單：升級為受邀者，保留原本的簽到紀錄。
+                    // 原本是現場加入的人被加進名單，改成受邀，簽到紀錄保留
                     sql = """
                         UPDATE dbo.participant
                         SET source=1, update_user=@User, update_time=GETDATE()
