@@ -1,13 +1,12 @@
 namespace MeetingCheckin;
 
 public sealed record SheetMeeting(
-    string Id, string Name, string SubName,
+    string MeetingNo, string Name, string Subtitle,
     string Date, string Start, string End,
-    string Location, string[] Hosts, string Host,
-    bool AllowWalkIn, int ExpectedCount);
+    string Location, string[] Hosts,
+    bool WalkIn, int ExpectedCount);
 
 public sealed record SheetRow(
-    string UserID, string EmployeeId, string Name, string Department, string Title,
-    string ParticipantType, string Source, string? GuestName, string? GuestOrg,
-    string In, string Out, string AttendanceStatus,
-    string ProxyEmployeeNo, string ProxyDepartment, string ProxyName, string Note);
+    string RowKey, string EmpNo, string Name, string Department, string Title,
+    string Source, string In, string Out, string Status,
+    string ProxyEmpNo, string ProxyDepartment, string ProxyName, string Reason);

@@ -13,10 +13,10 @@ public class MeetingFlowTests(ApiFactory factory)
         var host = factory.NewClient();
         await Api.LoginOrFailAsync(host, Demo.Host);
         var name = Api.Unique("建立測試");
-        var (meetingNo, _, _) = await Api.CreateMeetingAsync(host, name, [Demo.DoctorEmployeeNo]);
+        var (meetingNo, _, _) = await Api.CreateMeetingAsync(host, name, [Demo.DoctorEmpNo]);
 
         var list = await host.GetFromJsonAsync<JsonElement>("/api/meetings?keyword=" + Uri.EscapeDataString(name));
-        Assert.Contains(list.EnumerateArray(), m => m.GetProperty("id").GetString() == meetingNo);
+        Assert.Contains(list.EnumerateArray(), m => m.GetProperty("meetingNo").GetString() == meetingNo);
     }
 
     [IntegrationFact]
@@ -24,38 +24,38 @@ public class MeetingFlowTests(ApiFactory factory)
     {
         var host = factory.NewClient();
         await Api.LoginOrFailAsync(host, Demo.Host);
-        var (meetingNo, token, end) = await Api.CreateMeetingAsync(host, Api.Unique("簽到流程"), [Demo.DoctorEmployeeNo]);
+        var (meetingNo, token, end) = await Api.CreateMeetingAsync(host, Api.Unique("簽到流程"), [Demo.DoctorEmpNo]);
 
         // 陳志豪用手機簽到
-        var session = factory.IssueMobileSession(Demo.DoctorEmployeeNo, meetingNo, token, end);
+        var session = factory.CreateMobileSession(Demo.DoctorEmpNo, meetingNo, token, end);
         var phone = factory.NewClient();
         var signIn = await Api.MobileAsync(phone, HttpMethod.Post, $"/api/meetings/{meetingNo}/attendance/signin", session);
         Assert.True(signIn.StatusCode == HttpStatusCode.OK, await signIn.Content.ReadAsStringAsync());
 
         var mine = await (await Api.MobileAsync(phone, HttpMethod.Get, $"/api/meetings/{meetingNo}/my-attendance", session))
             .Content.ReadFromJsonAsync<JsonElement>();
-        Assert.False(string.IsNullOrEmpty(mine.GetProperty("signInTime").GetString()));
+        Assert.False(string.IsNullOrEmpty(mine.GetProperty("in").GetString()));
 
         // 主持人的簽到名單立刻看得到
         var sheet = await host.GetFromJsonAsync<JsonElement>($"/api/meetings/{meetingNo}/attendance");
-        var row = sheet.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("userID").GetString() == Demo.DoctorEmployeeNo);
-        Assert.Equal("出席", row.GetProperty("attendanceStatus").GetString());
+        var row = sheet.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("empNo").GetString() == Demo.DoctorEmpNo);
+        Assert.Equal("出席", row.GetProperty("status").GetString());
 
         // 有留下修改歷程：誰、從哪裡簽到
         await using var connection = new SqlConnection(factory.LineMeetingConnectionString);
         await connection.OpenAsync();
         await using var command = new SqlCommand("""
-            SELECT l.Action, l.ModifyUser, l.Source
-            FROM dbo.MeetingAttendanceLog AS l
-            JOIN dbo.MeetingParticipant AS p ON p.ParticipantID = l.ParticipantID
-            WHERE p.MeetingNo = @MeetingNo AND p.EmployeeNo = @EmployeeNo;
+            SELECT l.action, l.create_user, l.via
+            FROM dbo.attendance_log AS l
+            JOIN dbo.participant AS p ON p.participant_id = l.participant_id
+            WHERE p.meeting_no = @MeetingNo AND p.emp_no = @EmpNo;
             """, connection);
         command.Parameters.AddWithValue("@MeetingNo", meetingNo);
-        command.Parameters.AddWithValue("@EmployeeNo", Demo.DoctorEmployeeNo);
+        command.Parameters.AddWithValue("@EmpNo", Demo.DoctorEmpNo);
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync(), "沒有修改歷程");
         Assert.Equal("I", reader.GetString(0));
-        Assert.Equal(Demo.DoctorEmployeeNo, reader.GetString(1));
+        Assert.Equal(Demo.DoctorEmpNo, reader.GetString(1));
         Assert.Equal("mobile", reader.GetString(2));
     }
 
@@ -64,8 +64,8 @@ public class MeetingFlowTests(ApiFactory factory)
     {
         var host = factory.NewClient();
         await Api.LoginOrFailAsync(host, Demo.Host);
-        var (meetingNo, token, end) = await Api.CreateMeetingAsync(host, Api.Unique("重複簽到"), [Demo.DoctorEmployeeNo]);
-        var session = factory.IssueMobileSession(Demo.DoctorEmployeeNo, meetingNo, token, end);
+        var (meetingNo, token, end) = await Api.CreateMeetingAsync(host, Api.Unique("重複簽到"), [Demo.DoctorEmpNo]);
+        var session = factory.CreateMobileSession(Demo.DoctorEmpNo, meetingNo, token, end);
         var phone = factory.NewClient();
 
         // 同時送出兩次簽到（例如手機連點），只能成功一次，簽到時間也不會被第二次覆蓋
@@ -78,12 +78,12 @@ public class MeetingFlowTests(ApiFactory factory)
         await connection.OpenAsync();
         await using var command = new SqlCommand("""
             SELECT COUNT(*)
-            FROM dbo.MeetingAttendanceLog AS l
-            JOIN dbo.MeetingParticipant AS p ON p.ParticipantID = l.ParticipantID
-            WHERE p.MeetingNo = @MeetingNo AND p.EmployeeNo = @EmployeeNo;
+            FROM dbo.attendance_log AS l
+            JOIN dbo.participant AS p ON p.participant_id = l.participant_id
+            WHERE p.meeting_no = @MeetingNo AND p.emp_no = @EmpNo;
             """, connection);
         command.Parameters.AddWithValue("@MeetingNo", meetingNo);
-        command.Parameters.AddWithValue("@EmployeeNo", Demo.DoctorEmployeeNo);
+        command.Parameters.AddWithValue("@EmpNo", Demo.DoctorEmpNo);
         Assert.Equal(1, (int)(await command.ExecuteScalarAsync())!);   // 只有一筆「新增簽到」，沒有第二次寫入
     }
 
@@ -92,8 +92,8 @@ public class MeetingFlowTests(ApiFactory factory)
     {
         var host = factory.NewClient();
         await Api.LoginOrFailAsync(host, Demo.Host);
-        var (meetingNo, oldToken, end) = await Api.CreateMeetingAsync(host, Api.Unique("QR 重產"), [Demo.DoctorEmployeeNo]);
-        var session = factory.IssueMobileSession(Demo.DoctorEmployeeNo, meetingNo, oldToken, end);
+        var (meetingNo, oldToken, end) = await Api.CreateMeetingAsync(host, Api.Unique("QR 重產"), [Demo.DoctorEmpNo]);
+        var session = factory.CreateMobileSession(Demo.DoctorEmpNo, meetingNo, oldToken, end);
         var phone = factory.NewClient();
         var url = $"/api/meetings/{meetingNo}/my-attendance";
 
@@ -101,7 +101,7 @@ public class MeetingFlowTests(ApiFactory factory)
 
         var regenerate = await host.PostAsync($"/api/meetings/{meetingNo}/qr-code/regenerate", null);
         Assert.Equal(HttpStatusCode.OK, regenerate.StatusCode);
-        var newToken = (await regenerate.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("qrCode").GetString();
+        var newToken = (await regenerate.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("qrToken").GetString();
         Assert.NotEqual(oldToken, newToken);
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await Api.MobileAsync(phone, HttpMethod.Get, url, session)).StatusCode);
@@ -113,8 +113,8 @@ public class MeetingFlowTests(ApiFactory factory)
         var host = factory.NewClient();
         await Api.LoginOrFailAsync(host, Demo.Host);
         var name = Api.Unique("匯出 Excel");
-        var (meetingNo, token, end) = await Api.CreateMeetingAsync(host, name, [Demo.DoctorEmployeeNo]);
-        var session = factory.IssueMobileSession(Demo.DoctorEmployeeNo, meetingNo, token, end);
+        var (meetingNo, token, end) = await Api.CreateMeetingAsync(host, name, [Demo.DoctorEmpNo]);
+        var session = factory.CreateMobileSession(Demo.DoctorEmpNo, meetingNo, token, end);
         var signIn = await Api.MobileAsync(factory.NewClient(), HttpMethod.Post, $"/api/meetings/{meetingNo}/attendance/signin", session);
         Assert.Equal(HttpStatusCode.OK, signIn.StatusCode);
 
@@ -124,7 +124,7 @@ public class MeetingFlowTests(ApiFactory factory)
         using var workbook = new XLWorkbook(await response.Content.ReadAsStreamAsync());
         var sheet = workbook.Worksheet(1);
         Assert.Equal(name, sheet.Cell("A2").GetString());
-        var doctorRow = sheet.RowsUsed().Single(r => r.Cell(4).GetString().Contains($"（{Demo.DoctorEmployeeNo}）"));
+        var doctorRow = sheet.RowsUsed().Single(r => r.Cell(4).GetString().Contains($"（{Demo.DoctorEmpNo}）"));
         Assert.Equal("出席", doctorRow.Cell(6).GetString());
         Assert.Contains(sheet.CellsUsed(), c => c.GetString().Contains("實到人數：1"));
     }

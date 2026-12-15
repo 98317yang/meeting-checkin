@@ -1,160 +1,79 @@
 namespace MeetingCheckin;
 
+// 會議室、部門、人員的查詢（人員資料來自 LineDB.dbo.UserInfo）
 internal static class DirectoryEndpoints
 {
+    private const string PersonColumns = """
+        LTRIM(RTRIM(SNTOPID)) AS emp_no,
+        LTRIM(RTRIM(CNM)) AS name,
+        LTRIM(RTRIM(DPID)) AS department_id,
+        LTRIM(RTRIM(DPCNM)) AS department,
+        LTRIM(RTRIM(ISNULL(DUTNM, N''))) AS title
+        """;
+
+    private static object ReadPerson(SqlDataReader reader) => new
+    {
+        empNo = reader["emp_no"].ToString(),
+        name = reader["name"].ToString(),
+        departmentId = reader["department_id"].ToString(),
+        department = reader["department"].ToString(),
+        title = reader["title"].ToString()
+    };
+
     public static void MapDirectoryEndpoints(this WebApplication app)
     {
-        app.MapGet("/api/meeting-locations", async (IConfiguration configuration) =>
+        app.MapGet("/api/rooms", async (IConfiguration configuration) =>
         {
             var list = new List<object>();
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
-            await using var command = new SqlCommand("SELECT RoomID, RoomName FROM dbo.RoomInfo ORDER BY RoomID", connection);
+            await using var command = new SqlCommand("SELECT room_id, room_name FROM dbo.room ORDER BY room_id", connection);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
-            {
-                list.Add(new { locationID = reader["RoomID"].ToString(), locationName = reader["RoomName"].ToString() });
-            }
+                list.Add(new { roomId = reader["room_id"].ToString(), roomName = reader["room_name"].ToString() });
             return Results.Ok(list);
-        });
-
-
-        app.MapGet("/api/users/profile/{employeeNo}", async (string employeeNo, IConfiguration configuration) =>
-        {
-            if (string.IsNullOrWhiteSpace(employeeNo))
-                return Results.BadRequest(new { success = false, message = "缺少員工編號。" });
-
-            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
-            const string sql = """
-                SELECT TOP (1)
-                    LTRIM(RTRIM(SNTOPID)) AS EmployeeID,
-                    LTRIM(RTRIM(CNM)) AS UserName,
-                    LTRIM(RTRIM(DPID)) AS DepartmentID,
-                    LTRIM(RTRIM(DPCNM)) AS DepartmentName,
-                    LTRIM(RTRIM(DUTNM)) AS DutyName
-                FROM dbo.UserInfo
-                WHERE SNTOPID = @EmployeeNo;
-                """;
-            await connection.OpenAsync();
-            await using var command = new SqlCommand(sql, connection);
-            command.Parameters.Add("@EmployeeNo", SqlDbType.NVarChar, 50).Value = employeeNo.Trim();
-            await using var reader = await command.ExecuteReaderAsync();
-            if (!await reader.ReadAsync())
-            {
-                // 測試帳號的 OPID 可能不在 UserInfo。這不是登入失敗，回傳空白補充資料即可。
-                var fallbackId = employeeNo.Trim();
-                return Results.Ok(new
-                {
-                    success = true,
-                    user = new
-                    {
-                        employeeId = fallbackId,
-                        sntopid = fallbackId,
-                        name = "",
-                        departmentId = "",
-                        dpid = "",
-                        department = "",
-                        dpcnm = "",
-                        title = "",
-                        dutnm = "",
-                        userID = fallbackId
-                    }
-                });
-            }
-
-            var id = reader["EmployeeID"] is DBNull ? employeeNo.Trim() : reader["EmployeeID"].ToString()?.Trim() ?? employeeNo.Trim();
-            var departmentId = reader["DepartmentID"] is DBNull ? "" : reader["DepartmentID"].ToString()?.Trim() ?? "";
-            var department = reader["DepartmentName"] is DBNull ? "" : reader["DepartmentName"].ToString()?.Trim() ?? "";
-            var title = reader["DutyName"] is DBNull ? "" : reader["DutyName"].ToString()?.Trim() ?? "";
-            var name = reader["UserName"] is DBNull ? "" : reader["UserName"].ToString()?.Trim() ?? "";
-
-            return Results.Ok(new
-            {
-                success = true,
-                user = new
-                {
-                    employeeId = id,
-                    sntopid = id,
-                    name,
-                    departmentId,
-                    dpid = departmentId,
-                    department,
-                    dpcnm = department,
-                    title,
-                    dutnm = title,
-                    userID = id
-                }
-            });
         });
 
         app.MapGet("/api/departments", async (IConfiguration configuration) =>
         {
             const string sql = """
-                SELECT
-                    LTRIM(RTRIM(DPID)) AS DepartmentID,
-                    MAX(LTRIM(RTRIM(DPCNM))) AS DepartmentName
+                SELECT LTRIM(RTRIM(DPID)) AS department_id, MAX(LTRIM(RTRIM(DPCNM))) AS department
                 FROM dbo.UserInfo
                 WHERE NULLIF(LTRIM(RTRIM(DPID)), N'') IS NOT NULL
                 GROUP BY LTRIM(RTRIM(DPID))
-                ORDER BY DepartmentID;
+                ORDER BY department_id;
                 """;
-
             var list = new List<object>();
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
-            await using var command = new SqlCommand(sql, connection);
             await connection.OpenAsync();
-
+            await using var command = new SqlCommand(sql, connection);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
-            {
-                list.Add(new
-                {
-                    departmentID = reader["DepartmentID"].ToString() ?? "",
-                    departmentName = reader["DepartmentName"].ToString() ?? ""
-                });
-            }
-
+                list.Add(new { departmentId = reader["department_id"].ToString(), department = reader["department"].ToString() });
             return Results.Ok(list);
         });
 
+        // 某個部門的人員
         app.MapGet("/api/users", async (string departmentId, IConfiguration configuration) =>
         {
-            const string sql = """
-                SELECT
-                    LTRIM(RTRIM(SNTOPID)) AS UserID,
-                    LTRIM(RTRIM(SNTOPID)) AS EmployeeID,
-                    LTRIM(RTRIM(CNM)) AS UserName,
-                    LTRIM(RTRIM(DPID)) AS DepartmentID,
-                    LTRIM(RTRIM(DPCNM)) AS DepartmentName,
-                    LTRIM(RTRIM(DUTNM)) AS DutyName
+            var sql = $"""
+                SELECT {PersonColumns}
                 FROM dbo.UserInfo
-                WHERE DPID = @DepartmentID
+                WHERE DPID = @DepartmentId
                 ORDER BY CNM, SNTOPID;
                 """;
-
             var list = new List<object>();
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
-            await using var command = new SqlCommand(sql, connection);
-            command.Parameters.Add("@DepartmentID", SqlDbType.NVarChar, 50).Value = departmentId.Trim();
             await connection.OpenAsync();
-
+            await using var command = new SqlCommand(sql, connection);
+            command.Parameters.Add("@DepartmentId", SqlDbType.NVarChar, 50).Value = departmentId.Trim();
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
-            {
-                list.Add(new
-                {
-                    userID = reader["UserID"].ToString() ?? "",
-                    employeeId = reader["EmployeeID"].ToString() ?? "",
-                    name = reader["UserName"].ToString() ?? "",
-                    dept = reader["DepartmentName"].ToString() ?? "",
-                    title = reader["DutyName"] is DBNull ? "" : reader["DutyName"].ToString() ?? ""
-                });
-            }
-
+                list.Add(ReadPerson(reader));
             return Results.Ok(list);
         });
 
-        // 跨單位以姓名或員工編號搜尋人員（發起會議時加入參與人員用）。
+        // 用姓名或員工編號搜尋，不限部門
         app.MapGet("/api/users/search", async (string? q, IConfiguration configuration) =>
         {
             var keyword = (q ?? "").Trim();
@@ -164,40 +83,36 @@ internal static class DirectoryEndpoints
                 keyword = keyword[..50];
             var likeValue = keyword.Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]");
 
-            const string sql = """
-                SELECT TOP (30)
-                    LTRIM(RTRIM(SNTOPID)) AS UserID,
-                    LTRIM(RTRIM(CNM)) AS UserName,
-                    LTRIM(RTRIM(DPID)) AS DepartmentID,
-                    LTRIM(RTRIM(DPCNM)) AS DepartmentName,
-                    LTRIM(RTRIM(DUTNM)) AS DutyName
+            var sql = $"""
+                SELECT TOP (30) {PersonColumns}
                 FROM dbo.UserInfo
                 WHERE CNM LIKE N'%' + @Keyword + N'%'
                    OR SNTOPID LIKE @Keyword + '%'
                 ORDER BY CASE WHEN LTRIM(RTRIM(SNTOPID)) = @Exact OR LTRIM(RTRIM(CNM)) = @Exact THEN 0 ELSE 1 END, DPID, CNM;
                 """;
-
             var list = new List<object>();
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
+            await connection.OpenAsync();
             await using var command = new SqlCommand(sql, connection);
             command.Parameters.Add("@Keyword", SqlDbType.NVarChar, 120).Value = likeValue;
             command.Parameters.Add("@Exact", SqlDbType.NVarChar, 50).Value = keyword;
-            await connection.OpenAsync();
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
-            {
-                list.Add(new
-                {
-                    userID = reader["UserID"].ToString() ?? "",
-                    employeeId = reader["UserID"].ToString() ?? "",
-                    name = reader["UserName"].ToString() ?? "",
-                    departmentId = reader["DepartmentID"].ToString() ?? "",
-                    dept = reader["DepartmentName"].ToString() ?? "",
-                    title = reader["DutyName"] is DBNull ? "" : reader["DutyName"].ToString() ?? ""
-                });
-            }
+                list.Add(ReadPerson(reader));
             return Results.Ok(list);
         });
-    }
 
+        app.MapGet("/api/users/{empNo}", async (string empNo, IConfiguration configuration) =>
+        {
+            var sql = $"SELECT {PersonColumns} FROM dbo.UserInfo WHERE SNTOPID = @EmpNo";
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
+            await connection.OpenAsync();
+            await using var command = new SqlCommand(sql, connection);
+            command.Parameters.Add("@EmpNo", SqlDbType.VarChar, 20).Value = empNo.Trim();
+            await using var reader = await command.ExecuteReaderAsync();
+            if (!await reader.ReadAsync())
+                return Results.NotFound(new { success = false, message = "找不到這位員工。" });
+            return Results.Ok(ReadPerson(reader));
+        });
+    }
 }

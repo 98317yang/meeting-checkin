@@ -5,7 +5,7 @@ namespace MeetingCheckin.Tests;
 public class IdentifierTests
 {
     [Fact]
-    public void MeetingToken_HasHospitalFormat_AndIsNotRepeated()
+    public void QrToken_HasHospitalFormat_AndIsNotRepeated()
     {
         var tokens = Enumerable.Range(0, 10_000).Select(_ => QrToken.NewToken("2026110001")).ToList();
         Assert.All(tokens, t => Assert.Matches(new Regex("^M-[0-9a-f]{32}$"), t));
@@ -18,14 +18,14 @@ public class IdentifierTests
         var key = QrToken.MakeGuestKey("U1234567890abcdef");
         Assert.Equal(key, QrToken.MakeGuestKey(" U1234567890abcdef "));
         Assert.NotEqual(key, QrToken.MakeGuestKey("U0000000000000000"));
-        Assert.Matches("^G[0-9a-f]{19}$", key);   // MeetingParticipant.GuestKey 為 VARCHAR(20)
+        Assert.Matches("^G[0-9a-f]{19}$", key);   // participant.guest_key 是 VARCHAR(20)
     }
 
     [Fact]
-    public void ParticipantRowId_UsesEmployeeNoForStaff_AndParticipantIdForGuests()
+    public void RowKey_UsesEmpNoForStaff_AndParticipantIdForGuests()
     {
         Assert.Equal("10001", ParticipantHelper.GetRowKey(1, " 10001 ", 7));
-        Assert.Equal("EXT|7", ParticipantHelper.GetRowKey(2, DBNull.Value, 7));
+        Assert.Equal("G|7", ParticipantHelper.GetRowKey(3, DBNull.Value, 7));
     }
 
     [Theory]

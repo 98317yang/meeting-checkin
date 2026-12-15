@@ -1,39 +1,38 @@
 initShell();
 const attendanceParams = new URLSearchParams(location.search);
-const meetingId = attendanceParams.get('id');
+const meetingNo = attendanceParams.get('no');
 const returnSource = (attendanceParams.get('from') || '').trim().toLowerCase();
 // originals：載入時每一列的原始值。存檔時只送出有改過的列，並附上原始值，
 // 讓後端確認這段期間沒有人改過（例如本人用手機簽到），避免用過期的畫面蓋掉新紀錄。
 const snapshot = (r) => ({
-  in: r.in || '',
-  out: r.out || '',
-  operator: r.proxyEmployeeNo || '',
-  note: r.note || '',
+  in: r.in,
+  out: r.out,
+  proxyEmpNo: r.proxyEmpNo,
+  reason: r.reason,
 });
 let originals = new Map();
 let meeting = null,
   rows = [],
-  dirty = false,
+  isDirty = false,
   departments = [],
   usersByDepartment = new Map(),
-  autoRefreshTimer = null,
-  loadInFlight = false;
-back.href = meetingId
+  isLoading = false;
+back.href = meetingNo
   ? returnSource === 'qr'
-    ? `qr.html?id=${encodeURIComponent(meetingId)}&from=${encodeURIComponent(attendanceParams.get('qrFrom') || 'today')}`
-    : `meeting-detail.html?id=${encodeURIComponent(meetingId)}`
+    ? `qr.html?no=${encodeURIComponent(meetingNo)}&from=${encodeURIComponent(attendanceParams.get('qrFrom') || 'today')}`
+    : `meeting-detail.html?no=${encodeURIComponent(meetingNo)}`
   : 'my-meetings.html';
 back.textContent =
-  returnSource === 'qr' ? '返回 QR Code' : meetingId ? '返回會議資料' : '返回我的會議';
-const fullName = (name, id) => (id ? `${name || ''}（${id}）` : name || '');
+  returnSource === 'qr' ? '返回 QR Code' : meetingNo ? '返回會議資料' : '返回我的會議';
+const fullName = (name, empNo) => (empNo ? `${name}（${empNo}）` : name);
 const rocYear = (date) => {
   const y = Number(String(date || '').slice(0, 4));
   return Number.isFinite(y) && y > 1911 ? y - 1911 : '';
 };
 const reportSubtitle = (m) => {
-  const year = rocYear(m?.date);
+  const year = rocYear(m.date);
   const prefix = year ? `${year}年度` : '';
-  const period = (m?.subName || '').trim();
+  const period = m.subtitle;
   return `${prefix}${period ? ` ${period}` : ''}會議簽到單`;
 };
 const timeParts = (value) => {
@@ -43,7 +42,7 @@ const timeParts = (value) => {
 const timePicker = (value, kind) =>
   `<input class="time-input-inline" type="time" step="60" data-time-kind="${kind}" value="${esc(timeParts(value).hour ? value : '')}" aria-label="${kind === 'in' ? '簽到時間' : '簽退時間'}"><span class="print-time" data-print-kind="${kind}">${esc(value || '')}</span>`;
 const departmentOptions = (selected) =>
-  `<option value="">不指定</option>${departments.map((d) => `<option value="${esc(d.departmentID)}"${d.departmentName === selected || d.departmentID === selected ? ' selected' : ''}>${esc(d.departmentName)}</option>`).join('')}`;
+  `<option value="">不指定</option>${departments.map((d) => `<option value="${esc(d.departmentId)}"${d.department === selected ? ' selected' : ''}>${esc(d.department)}</option>`).join('')}`;
 async function getUsers(departmentId) {
   if (!departmentId) return [];
   if (!usersByDepartment.has(departmentId))
@@ -57,8 +56,8 @@ async function getUsers(departmentId) {
 // 沒有簽到時間的出席紀錄存不進資料庫，不能只在畫面上顯示出席。
 // 未出席原因只給沒來的人填；一標記出席就清空並鎖住（後端也會清掉）。
 function lockReason(tr, row, locked) {
-  row.note = locked ? '' : row.note;
-  const input = tr.querySelector('input[data-k="note"]');
+  row.reason = locked ? '' : row.reason;
+  const input = tr.querySelector('input[data-k="reason"]');
   if (input) {
     input.disabled = locked;
     if (locked) input.value = '';
@@ -74,7 +73,7 @@ function fillSignIn(tr, row) {
 }
 async function proxyOptions(row, departmentId) {
   const users = await getUsers(departmentId);
-  return `<option value="">不指定</option>${users.map((u) => `<option value="${esc(u.userID)}"${u.userID === row.proxyEmployeeNo ? ' selected' : ''}>${esc(fullName(u.name, u.employeeId))}</option>`).join('')}`;
+  return `<option value="">不指定</option>${users.map((u) => `<option value="${esc(u.empNo)}"${u.empNo === row.proxyEmpNo ? ' selected' : ''}>${esc(fullName(u.name, u.empNo))}</option>`).join('')}`;
 }
 function updateStats() {
   const s = attendanceSummary(meeting, rows);
@@ -90,13 +89,13 @@ function updateStats() {
 function resetAttendanceRow(tr, row) {
   row.in = '';
   row.out = '';
-  row.attendanceStatus = '未出席';
-  row.proxyEmployeeNo = '';
+  row.status = '未出席';
+  row.proxyEmpNo = '';
   row.proxyName = '';
   row.proxyDepartment = '';
-  row.note = '';
+  row.reason = '';
   lockReason(tr, row, false);
-  const reason = tr.querySelector('input[data-k="note"]');
+  const reason = tr.querySelector('input[data-k="reason"]');
   if (reason) reason.placeholder = '未出席原因';
   for (const kind of ['in', 'out']) {
     const input = tr.querySelector(`input[data-time-kind="${kind}"]`);
@@ -116,8 +115,6 @@ function resetAttendanceRow(tr, row) {
   if (printDept) printDept.textContent = '';
   const printProxy = tr.querySelector('[data-print-proxy-user]');
   if (printProxy) printProxy.textContent = '';
-  const note = tr.querySelector('[data-k="note"]');
-  if (note) note.value = '';
 }
 async function render() {
   tbody.innerHTML = rows.length
@@ -126,13 +123,13 @@ async function render() {
           (r, i) => `<tr data-i="${i}">
         <td>${timePicker(r.in, 'in')}</td>
         <td>${timePicker(r.out, 'out')}</td>
-        <td class="readonly">${esc(r.department || '')}</td>
-        <td class="readonly"><div class="person-main">${esc(fullName(r.name, r.employeeId))}</div></td>
-        <td class="readonly">${esc(r.title || '')}</td>
-        <td><select class="attendance-status-select" data-status><option value="出席"${r.attendanceStatus === '出席' ? ' selected' : ''}>出席</option><option value="未出席"${r.attendanceStatus !== '出席' ? ' selected' : ''}>未出席</option></select><span class="print-cell-value" data-print-status>${esc(r.attendanceStatus || '未出席')}</span></td>
-        <td><select data-proxy-department>${departmentOptions(r.proxyDepartment || '')}</select><span class="print-cell-value" data-print-proxy-department>${esc(r.proxyDepartment || '')}</span></td>
-        <td><select data-proxy-user><option value="${esc(r.proxyEmployeeNo || '')}">${esc(r.proxyEmployeeNo ? fullName(r.proxyName, r.proxyEmployeeNo) : '不指定')}</option></select><span class="print-cell-value" data-print-proxy-user>${esc(r.proxyEmployeeNo ? fullName(r.proxyName, r.proxyEmployeeNo) : '')}</span></td>
-        <td><input data-k="note" value="${esc(r.note || '')}" placeholder="${r.in ? '' : '未出席原因'}"${r.in ? ' disabled' : ''}></td>
+        <td class="readonly">${esc(r.department)}</td>
+        <td class="readonly"><div class="person-main">${esc(fullName(r.name, r.empNo))}</div></td>
+        <td class="readonly">${esc(r.title)}</td>
+        <td><select class="attendance-status-select" data-status><option value="出席"${r.status === '出席' ? ' selected' : ''}>出席</option><option value="未出席"${r.status !== '出席' ? ' selected' : ''}>未出席</option></select><span class="print-cell-value" data-print-status>${esc(r.status)}</span></td>
+        <td><select data-proxy-department>${departmentOptions(r.proxyDepartment)}</select><span class="print-cell-value" data-print-proxy-department>${esc(r.proxyDepartment)}</span></td>
+        <td><select data-proxy-user><option value="${esc(r.proxyEmpNo)}">${esc(r.proxyEmpNo ? fullName(r.proxyName, r.proxyEmpNo) : '不指定')}</option></select><span class="print-cell-value" data-print-proxy-user>${esc(r.proxyEmpNo ? fullName(r.proxyName, r.proxyEmpNo) : '')}</span></td>
+        <td><input data-k="reason" value="${esc(r.reason)}" placeholder="${r.in ? '' : '未出席原因'}"${r.in ? ' disabled' : ''}></td>
       </tr>`,
         )
         .join('')
@@ -140,29 +137,27 @@ async function render() {
   const proxyRows = [...tbody.querySelectorAll('tr[data-i]')].map((tr) => {
     const index = Number(tr.dataset.i),
       row = rows[index];
-    const selectedDept = departments.find(
-      (d) => d.departmentName === row.proxyDepartment || d.departmentID === row.proxyDepartment,
-    );
+    const selectedDept = departments.find((d) => d.department === row.proxyDepartment);
     return { tr, row, selectedDept };
   });
   const proxyDepartmentIds = [
-    ...new Set(proxyRows.filter((x) => x.selectedDept).map((x) => x.selectedDept.departmentID)),
+    ...new Set(proxyRows.filter((x) => x.selectedDept).map((x) => x.selectedDept.departmentId)),
   ];
   await Promise.all(proxyDepartmentIds.map(getUsers));
   for (const item of proxyRows) {
     if (!item.selectedDept) continue;
     const deptSelect = item.tr.querySelector('[data-proxy-department]');
-    deptSelect.value = item.selectedDept.departmentID;
+    deptSelect.value = item.selectedDept.departmentId;
     item.tr.querySelector('[data-proxy-user]').innerHTML = await proxyOptions(
       item.row,
-      item.selectedDept.departmentID,
+      item.selectedDept.departmentId,
     );
   }
   tbody.querySelectorAll('input[data-k]').forEach((el) =>
     el.addEventListener('input', () => {
       const index = Number(el.closest('tr').dataset.i);
       rows[index][el.dataset.k] = el.value;
-      dirty = true;
+      isDirty = true;
     }),
   );
   tbody.querySelectorAll('input[data-time-kind]').forEach((el) =>
@@ -176,7 +171,7 @@ async function render() {
         row[kind] = value;
         tr.querySelector(`[data-print-kind="${kind}"]`).textContent = row[kind];
         if (kind === 'in') {
-          row.attendanceStatus = '出席';
+          row.status = '出席';
           tr.querySelector('[data-status]').value = '出席';
           tr.querySelector('[data-print-status]').textContent = '出席';
           lockReason(tr, row, true);
@@ -186,7 +181,7 @@ async function render() {
         tr.querySelector(`[data-print-kind="${kind}"]`).textContent = '';
         if (kind === 'in') resetAttendanceRow(tr, row);
       }
-      dirty = true;
+      isDirty = true;
       updateStats();
     }),
   );
@@ -195,14 +190,14 @@ async function render() {
       const tr = el.closest('tr'),
         index = Number(tr.dataset.i),
         row = rows[index];
-      row.attendanceStatus = el.value;
+      row.status = el.value;
       tr.querySelector('[data-print-status]').textContent = el.value;
       if (el.value === '未出席') {
         resetAttendanceRow(tr, row);
       } else {
         fillSignIn(tr, row);
       }
-      dirty = true;
+      isDirty = true;
       updateStats();
     }),
   );
@@ -211,14 +206,14 @@ async function render() {
       const tr = el.closest('tr'),
         index = Number(tr.dataset.i),
         row = rows[index],
-        dept = departments.find((d) => d.departmentID === el.value);
-      row.proxyDepartment = dept?.departmentName || '';
-      row.proxyEmployeeNo = '';
+        dept = departments.find((d) => d.departmentId === el.value);
+      row.proxyDepartment = dept?.department || '';
+      row.proxyEmpNo = '';
       row.proxyName = '';
       tr.querySelector('[data-proxy-user]').innerHTML = await proxyOptions(row, el.value);
       tr.querySelector('[data-print-proxy-department]').textContent = row.proxyDepartment;
       tr.querySelector('[data-print-proxy-user]').textContent = '';
-      dirty = true;
+      isDirty = true;
     }),
   );
   tbody.querySelectorAll('[data-proxy-user]').forEach((el) =>
@@ -228,54 +223,45 @@ async function render() {
         row = rows[index],
         deptId = tr.querySelector('[data-proxy-department]').value,
         users = await getUsers(deptId),
-        user = users.find((u) => u.userID === el.value);
-      row.proxyEmployeeNo = user?.userID || '';
+        user = users.find((u) => u.empNo === el.value);
+      row.proxyEmpNo = user?.empNo || '';
       row.proxyName = user?.name || '';
-      row.proxyDepartment = user?.dept || row.proxyDepartment || '';
-      tr.querySelector('[data-print-proxy-user]').textContent = row.proxyEmployeeNo
-        ? fullName(row.proxyName, row.proxyEmployeeNo)
+      tr.querySelector('[data-print-proxy-user]').textContent = row.proxyEmpNo
+        ? fullName(row.proxyName, row.proxyEmpNo)
         : '';
-      if (row.proxyEmployeeNo) {
-        row.attendanceStatus = '出席';
+      if (row.proxyEmpNo) {
+        row.status = '出席';
         tr.querySelector('[data-status]').value = '出席';
         tr.querySelector('[data-print-status]').textContent = '出席';
         fillSignIn(tr, row);
       }
-      dirty = true;
+      isDirty = true;
       updateStats();
     }),
   );
   updateStats();
 }
 async function load({ silent = false } = {}) {
-  if (!meetingId) {
+  if (!meetingNo) {
     title.textContent = '找不到會議';
     save.disabled = true;
     return;
   }
-  if ((silent && dirty) || loadInFlight) return;
-  loadInFlight = true;
+  if ((silent && isDirty) || isLoading) return;
+  isLoading = true;
   try {
     const [result, depts] = await Promise.all([
-      apiJson(`api/meetings/${encodeURIComponent(meetingId)}/attendance`),
-      departments.length ? Promise.resolve(departments) : cachedApi('api/departments'),
+      apiJson(`api/meetings/${encodeURIComponent(meetingNo)}/attendance`),
+      cachedApi('api/departments'),
     ]);
-    if (!result || typeof result !== 'object' || !result.meeting) {
-      throw new Error(
-        '簽到名單 API 回傳格式不正確，請確認 IIS Application 路徑與後端 API 是否正常。',
-      );
-    }
     meeting = result.meeting;
-    rows = result.rows || [];
-    originals = new Map(rows.map((r) => [r.userID, snapshot(r)]));
-    departments = depts || [];
+    rows = result.rows;
+    originals = new Map(rows.map((r) => [r.rowKey, snapshot(r)]));
+    departments = depts;
     title.textContent = meeting.name;
     subTitle.textContent = reportSubtitle(meeting);
     meetingTime.textContent = `${meeting.date} ${meeting.start}～${meeting.end}`;
-    meetingHosts.textContent =
-      Array.isArray(meeting.hosts) && meeting.hosts.length
-        ? meeting.hosts.join('、')
-        : meeting.host || '無';
+    meetingHosts.textContent = meeting.hosts.length ? meeting.hosts.join('、') : '無';
     meetingLocation.textContent = meeting.location || '無';
     await render();
   } catch (e) {
@@ -287,37 +273,38 @@ async function load({ silent = false } = {}) {
       save.disabled = true;
     }
   } finally {
-    loadInFlight = false;
+    isLoading = false;
   }
 }
 save.addEventListener('click', async () => {
-  const empty = { in: '', out: '', operator: '', note: '' };
   const changed = rows.filter((r) => {
-    const o = originals.get(r.userID) || empty,
+    const o = originals.get(r.rowKey),
       c = snapshot(r);
-    return c.in !== o.in || c.out !== o.out || c.operator !== o.operator || c.note !== o.note;
+    return (
+      c.in !== o.in || c.out !== o.out || c.proxyEmpNo !== o.proxyEmpNo || c.reason !== o.reason
+    );
   });
   if (!changed.length) {
-    dirty = false;
+    isDirty = false;
     notifySuccess('沒有需要儲存的變更');
     return;
   }
   save.disabled = true;
   try {
-    await apiJson(`api/meetings/${encodeURIComponent(meetingId)}/attendance`, {
+    await apiJson(`api/meetings/${encodeURIComponent(meetingNo)}/attendance`, {
       method: 'PUT',
       body: JSON.stringify({
         rows: changed.map((r) => ({
-          userID: r.userID,
+          rowKey: r.rowKey,
           in: r.in || null,
           out: r.out || null,
-          operator: r.proxyEmployeeNo || '',
-          note: r.note || '',
-          original: originals.get(r.userID) || empty,
+          proxyEmpNo: r.proxyEmpNo,
+          reason: r.reason,
+          original: originals.get(r.rowKey),
         })),
       }),
     });
-    dirty = false;
+    isDirty = false;
     await showDialog('簽到名單已儲存', { type: 'success' });
     await load();
   } catch (e) {
@@ -327,23 +314,23 @@ save.addEventListener('click', async () => {
   }
 });
 excel.addEventListener('click', () => {
-  if (dirty) {
+  if (isDirty) {
     notifyWarning('請先儲存簽到名單再下載 Excel');
     return;
   }
-  location.href = `api/meetings/${encodeURIComponent(meetingId)}/attendance/excel`;
+  location.href = `api/meetings/${encodeURIComponent(meetingNo)}/attendance/excel`;
 });
 pdf.addEventListener('click', () => window.print());
 window.addEventListener('beforeunload', (e) => {
-  if (dirty) {
+  if (isDirty) {
     e.preventDefault();
     e.returnValue = '';
   }
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !dirty) load({ silent: true });
+  if (!document.hidden && !isDirty) load({ silent: true });
 });
-autoRefreshTimer = setInterval(() => {
-  if (!document.hidden && !dirty) load({ silent: true });
+setInterval(() => {
+  if (!document.hidden && !isDirty) load({ silent: true });
 }, 5000);
 load();

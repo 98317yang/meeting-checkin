@@ -9,7 +9,7 @@ public class PermissionTests(ApiFactory factory)
     {
         var host = factory.NewClient();
         await Api.LoginOrFailAsync(host, Demo.Host);
-        var (meetingNo, _, _) = await Api.CreateMeetingAsync(host, Api.Unique("權限測試"), [Demo.DoctorEmployeeNo]);
+        var (meetingNo, _, _) = await Api.CreateMeetingAsync(host, Api.Unique("權限測試"), [Demo.DoctorEmpNo]);
 
         var participant = factory.NewClient();
         await Api.LoginOrFailAsync(participant, Demo.Doctor);   // 受邀但不是主持人
@@ -17,13 +17,13 @@ public class PermissionTests(ApiFactory factory)
 
         var edit = await participant.PutAsJsonAsync($"/api/meetings/{meetingNo}/attendance", new
         {
-            rows = new[] { new { userID = Demo.DoctorEmployeeNo, @in = "09:00", @out = "", @operator = "", note = "",
-                                 original = new { @in = "", @out = "", @operator = "", note = "" } } }
+            rows = new[] { new { rowKey = Demo.DoctorEmpNo, @in = "09:00", @out = "", proxyEmpNo = "", reason = "",
+                                 original = new { @in = "", @out = "", proxyEmpNo = "", reason = "" } } }
         });
         Assert.Equal(HttpStatusCode.BadRequest, edit.StatusCode);
 
         var sheet = await host.GetFromJsonAsync<JsonElement>($"/api/meetings/{meetingNo}/attendance");
-        var row = sheet.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("userID").GetString() == Demo.DoctorEmployeeNo);
+        var row = sheet.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("empNo").GetString() == Demo.DoctorEmpNo);
         Assert.Equal("", row.GetProperty("in").GetString());   // 沒有被改到
 
         Assert.Equal(HttpStatusCode.Forbidden, (await participant.DeleteAsync($"/api/meetings/{meetingNo}")).StatusCode);
@@ -35,22 +35,22 @@ public class PermissionTests(ApiFactory factory)
         var host = factory.NewClient();
         await Api.LoginOrFailAsync(host, Demo.Host);
         var name = Api.Unique("同時編輯");
-        var (meetingNo, _, _) = await Api.CreateMeetingAsync(host, name, [Demo.DoctorEmployeeNo]);
+        var (meetingNo, _, _) = await Api.CreateMeetingAsync(host, name, [Demo.DoctorEmpNo]);
         var opened = await Api.GetMeetingAsync(host, meetingNo);   // 兩個人在同一時間打開編輯頁
 
         object Edit(string note) => new
         {
             name,
-            subName = "",
+            subtitle = "",
             date = opened.GetProperty("date").GetString(),
             start = opened.GetProperty("start").GetString(),
             end = opened.GetProperty("end").GetString(),
-            hasLocation = false,
-            host1UserID = "10001",
+            locationType = 0,
+            host1 = "10001",
             note,
-            participantUserIDs = new[] { Demo.DoctorEmployeeNo },
-            allowWalkIn = false,
-            rowVersion = opened.GetProperty("rowVersion").GetString(),
+            participants = new[] { Demo.DoctorEmpNo },
+            walkIn = false,
+            version = opened.GetProperty("version").GetString(),
         };
 
         Assert.Equal(HttpStatusCode.OK, (await host.PutAsJsonAsync($"/api/meetings/{meetingNo}", Edit("第一個人的修改"))).StatusCode);
@@ -64,12 +64,12 @@ public class PermissionTests(ApiFactory factory)
         var host = factory.NewClient();
         await Api.LoginOrFailAsync(host, Demo.Host);
 
-        var (empty, _, _) = await Api.CreateMeetingAsync(host, Api.Unique("可刪除"), [Demo.DoctorEmployeeNo]);
+        var (empty, _, _) = await Api.CreateMeetingAsync(host, Api.Unique("可刪除"), [Demo.DoctorEmpNo]);
         Assert.Equal(HttpStatusCode.OK, (await host.DeleteAsync($"/api/meetings/{empty}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await host.DeleteAsync($"/api/meetings/{empty}")).StatusCode);
 
-        var (used, token, end) = await Api.CreateMeetingAsync(host, Api.Unique("有簽到"), [Demo.DoctorEmployeeNo]);
-        var session = factory.IssueMobileSession(Demo.DoctorEmployeeNo, used, token, end);
+        var (used, token, end) = await Api.CreateMeetingAsync(host, Api.Unique("有簽到"), [Demo.DoctorEmpNo]);
+        var session = factory.CreateMobileSession(Demo.DoctorEmpNo, used, token, end);
         await Api.MobileAsync(factory.NewClient(), HttpMethod.Post, $"/api/meetings/{used}/attendance/signin", session);
         Assert.Equal(HttpStatusCode.BadRequest, (await host.DeleteAsync($"/api/meetings/{used}")).StatusCode);
     }

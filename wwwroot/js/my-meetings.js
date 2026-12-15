@@ -8,7 +8,7 @@ if (flash) {
 const pageSize = 15;
 let allMeetings = [];
 let currentPage = 1;
-const startKey = (m) => String(m.startDateTime || `${m.date}T${m.start}`);
+const startKey = (m) => m.startTime;
 // 全部會議放在同一個清單：進行中與即將舉行的在前（由近到遠），已結束的在後（由新到舊）。
 // 每張卡片本身會標示會議狀態。
 function sortedMeetings() {
@@ -44,7 +44,7 @@ function renderPage() {
     pageRows.map((m) => meetingCard(m, 'mine')).join('') ||
     (filtered
       ? '<div class="panel empty-state"><p>沒有符合查詢條件的會議。</p></div>'
-      : '<div class="panel empty-state"><p>目前還沒有會議。</p><a class="btn btn-primary" href="create-meeting.html">發起會議</a></div>');
+      : '<div class="panel empty-state"><p>目前還沒有會議。</p><a class="btn btn-primary" href="meeting-form.html">發起會議</a></div>');
 }
 
 async function render() {
@@ -80,15 +80,14 @@ list.addEventListener('click', async (e) => {
   e.preventDefault();
   const meetingNo = button.dataset.deleteMeeting;
   const name = button.dataset.deleteName || meetingNo;
-  const ok = await showConfirm(`確定要刪除「${name}」嗎？`, `刪除後無法復原。`, {
+  const ok = await showConfirm(`確定要刪除「${name}」嗎？刪除後無法復原。`, {
     confirmText: '確定刪除',
-    cancelText: '取消',
   });
   if (!ok) return;
   button.disabled = true;
   try {
     await apiJson(`api/meetings/${encodeURIComponent(meetingNo)}`, { method: 'DELETE' });
-    allMeetings = allMeetings.filter((m) => String(m.id) !== String(meetingNo));
+    allMeetings = allMeetings.filter((m) => m.meetingNo !== meetingNo);
     renderPage();
     await showDialog('會議已刪除', { type: 'success' });
   } catch (err) {

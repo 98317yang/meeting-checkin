@@ -16,30 +16,22 @@ internal static class Db
     internal static object DbValue(string? value) =>
         string.IsNullOrWhiteSpace(value) ? DBNull.Value : value.Trim();
 
-    // 寫一筆簽到修改紀錄（action：I 新增、U 修改、D 刪除）
-    internal static async Task AddSignLog(SqlConnection connection, SqlTransaction tx, int participantId, string action,
-        DateTime? oldIn, DateTime? oldOut, string? oldProxy,
-        DateTime? newIn, DateTime? newOut, string? newProxy,
-        string? user, string source)
+    // 寫一筆簽到的修改紀錄，存的是改完之後的內容（刪除時存被刪掉的內容）
+    // action：I 新增、U 修改、D 刪除；via：sheet、mobile、proxy
+    internal static async Task AddLog(SqlConnection connection, SqlTransaction tx, int participantId, string action,
+        DateTime? inTime, DateTime? outTime, string? proxyEmpNo, string? user, string via)
     {
         await using var command = new SqlCommand("""
-            INSERT dbo.MeetingAttendanceLog
-                (ParticipantID, Action, OldSignInTime, OldSignOutTime, OldProxyUser,
-                 NewSignInTime, NewSignOutTime, NewProxyUser, ModifyUser, Source)
-            VALUES
-                (@ParticipantID, @Action, @OldIn, @OldOut, @OldProxy,
-                 @NewIn, @NewOut, @NewProxy, @User, @Source);
+            INSERT dbo.attendance_log (participant_id, action, in_time, out_time, proxy_emp_no, via, create_user)
+            VALUES (@ParticipantId, @Action, @InTime, @OutTime, @ProxyEmpNo, @Via, @User);
             """, connection, tx);
-        command.Parameters.Add("@ParticipantID", SqlDbType.Int).Value = participantId;
+        command.Parameters.Add("@ParticipantId", SqlDbType.Int).Value = participantId;
         command.Parameters.Add("@Action", SqlDbType.Char, 1).Value = action;
-        command.Parameters.Add("@OldIn", SqlDbType.DateTime2).Value = (object?)oldIn ?? DBNull.Value;
-        command.Parameters.Add("@OldOut", SqlDbType.DateTime2).Value = (object?)oldOut ?? DBNull.Value;
-        command.Parameters.Add("@OldProxy", SqlDbType.VarChar, 20).Value = DbValue(oldProxy);
-        command.Parameters.Add("@NewIn", SqlDbType.DateTime2).Value = (object?)newIn ?? DBNull.Value;
-        command.Parameters.Add("@NewOut", SqlDbType.DateTime2).Value = (object?)newOut ?? DBNull.Value;
-        command.Parameters.Add("@NewProxy", SqlDbType.VarChar, 20).Value = DbValue(newProxy);
+        command.Parameters.Add("@InTime", SqlDbType.DateTime2).Value = (object?)inTime ?? DBNull.Value;
+        command.Parameters.Add("@OutTime", SqlDbType.DateTime2).Value = (object?)outTime ?? DBNull.Value;
+        command.Parameters.Add("@ProxyEmpNo", SqlDbType.VarChar, 20).Value = DbValue(proxyEmpNo);
+        command.Parameters.Add("@Via", SqlDbType.VarChar, 10).Value = via;
         command.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = DbValue(user);
-        command.Parameters.Add("@Source", SqlDbType.NVarChar, 20).Value = source;
         await command.ExecuteNonQueryAsync();
     }
 
@@ -71,8 +63,8 @@ internal static class Db
             return string.IsNullOrWhiteSpace(customLocation) ? "無" : customLocation.Trim();
         if (string.IsNullOrWhiteSpace(roomId)) return "無";
 
-        await using var command = new SqlCommand("SELECT RoomName FROM dbo.RoomInfo WHERE RoomID = @RoomID", connection);
-        command.Parameters.Add("@RoomID", SqlDbType.NVarChar, 20).Value = roomId.Trim();
+        await using var command = new SqlCommand("SELECT room_name FROM dbo.room WHERE room_id = @RoomId", connection);
+        command.Parameters.Add("@RoomId", SqlDbType.NVarChar, 20).Value = roomId.Trim();
         var value = Convert.ToString(await command.ExecuteScalarAsync())?.Trim();
         return string.IsNullOrWhiteSpace(value) ? "無" : value;
     }

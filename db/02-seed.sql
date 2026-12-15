@@ -160,8 +160,8 @@ GO
 USE LineMeeting;
 GO
 
-INSERT dbo.RoomInfo (RoomID, RoomName)
-SELECT v.RoomID, v.RoomName
+INSERT dbo.room (room_id, room_name)
+SELECT v.room_id, v.room_name
 FROM (VALUES
         (N'R101', N'第一會議室（行政大樓 1F）'),
         (N'R201', N'第二會議室（行政大樓 2F）'),
@@ -173,8 +173,8 @@ FROM (VALUES
         (N'R601', N'外科部討論室（醫療大樓 6F）'),
         (N'B101', N'視訊會議室（第二大樓 1F）'),
         (N'B305', N'教育訓練教室（第二大樓 3F）')
-     ) AS v (RoomID, RoomName)
-WHERE NOT EXISTS (SELECT 1 FROM dbo.RoomInfo AS r WHERE r.RoomID = v.RoomID);
+     ) AS v (room_id, room_name)
+WHERE NOT EXISTS (SELECT 1 FROM dbo.room AS r WHERE r.room_id = v.room_id);
 
 PRINT CONCAT('LineMeeting: ', @@ROWCOUNT, ' room(s) added.');
 GO
@@ -184,14 +184,14 @@ GO
 --   2) yesterday, finished      -> shows a completed attendance sheet (with a proxy sign-in)
 --   3) next week                -> upcoming, open to unlisted participants
 --   4) yesterday, finished, open -> one invited employee, one walk-in employee and one guest
-IF NOT EXISTS (SELECT 1 FROM dbo.Meeting)
+IF NOT EXISTS (SELECT 1 FROM dbo.meeting)
 BEGIN
     DECLARE @Now      DATETIME2(0) = GETDATE();
     DECLARE @Today    DATETIME2(0) = DATEADD(MINUTE, -60, @Now);
     DECLARE @Yday     DATETIME2(0) = DATEADD(HOUR, 14, CAST(CAST(DATEADD(DAY, -1, @Now) AS DATE) AS DATETIME2(0)));
     DECLARE @NextWeek DATETIME2(0) = DATEADD(HOUR, 10, CAST(CAST(DATEADD(DAY, 7, @Now) AS DATE) AS DATETIME2(0)));
 
-    -- MeetingNo = yyyyMM of the start time + 4-digit serial, same format the app uses.
+    -- meeting_no = yyyyMM of the start time + 4-digit serial, same format the app uses.
     -- The app numbers new meetings from the month's highest serial, so these do not collide.
     DECLARE @M1 VARCHAR(20) = CONVERT(CHAR(6), @Today, 112) + '0001';
     DECLARE @M2 VARCHAR(20) = CONVERT(CHAR(6), @Yday, 112) + '0002';
@@ -199,10 +199,10 @@ BEGIN
     DECLARE @Yday2    DATETIME2(0) = DATEADD(HOUR, 3, @Yday);
     DECLARE @M4 VARCHAR(20) = CONVERT(CHAR(6), @Yday2, 112) + '0004';
 
-    INSERT dbo.Meeting
-        (MeetingNo, MeetingName, MeetingSubName, StartTime, EndTime,
-         LocationType, RoomID, CustomLocation, Host1, Host2, Host3,
-         QRCode, Description, AllowWalkIn, ExpectedCount, CreateUser)
+    INSERT dbo.meeting
+        (meeting_no, name, subtitle, start_time, end_time,
+         location_type, room_id, location, host1, host2, host3,
+         qr_token, note, walk_in, expected_count, create_user)
     VALUES
         (@M1, N'資訊安全教育訓練', N'第 3 次', @Today, DATEADD(HOUR, 2, @Today),
          1, N'R201', NULL, '10001', '10002', NULL,
@@ -221,37 +221,37 @@ BEGIN
          'M-' + LOWER(REPLACE(CONVERT(VARCHAR(36), NEWID()), '-', '')),
          N'示範資料：已結束的開放式會議，有名單外人員與訪客簽到，不計算出席率。', 1, 0, '10001');
 
-    -- Invited participants (Source = 1); hosts are always on their own meeting's list.
-    INSERT dbo.MeetingParticipant (MeetingNo, ParticipantType, Source, EmployeeNo, CreateUser)
-    SELECT m.MeetingNo, 1, 1, p.EmployeeNo, m.CreateUser
+    -- Invited participants (source = 1); hosts are always on their own meeting's list.
+    INSERT dbo.participant (meeting_no, source, emp_no, create_user)
+    SELECT m.meeting_no, 1, p.emp_no, m.create_user
     FROM (VALUES
             (@M1, '10001'), (@M1, '10002'), (@M1, '20001'), (@M1, '20002'), (@M1, '30001'), (@M1, '40001'),
             (@M2, '10001'), (@M2, '20001'), (@M2, '30001'), (@M2, '40002'), (@M2, '50001'),
             (@M3, '10002'), (@M3, '10003'),
             (@M4, '10001'), (@M4, '60001')
-         ) AS p (MeetingNo, EmployeeNo)
-    JOIN dbo.Meeting AS m ON m.MeetingNo = p.MeetingNo;
+         ) AS p (meeting_no, emp_no)
+    JOIN dbo.meeting AS m ON m.meeting_no = p.meeting_no;
 
     -- 40002 did not attend yesterday's meeting; the host recorded why.
-    UPDATE dbo.MeetingParticipant SET AbsenceReason = N'公假'
-    WHERE MeetingNo = @M2 AND EmployeeNo = '40002';
+    UPDATE dbo.participant SET reason = N'公假'
+    WHERE meeting_no = @M2 AND emp_no = '40002';
 
-    -- Open meeting: an employee who was not invited and joined on the spot (Source = 2) ...
-    INSERT dbo.MeetingParticipant (MeetingNo, ParticipantType, Source, EmployeeNo, CreateUser, CreateTime)
-    VALUES (@M4, 1, 2, '60002', '60002', DATEADD(MINUTE, 5, @Yday2));
+    -- Open meeting: an employee who was not invited and joined on the spot (source = 2) ...
+    INSERT dbo.participant (meeting_no, source, emp_no, create_user, create_time)
+    VALUES (@M4, 2, '60002', '60002', DATEADD(MINUTE, 5, @Yday2));
 
-    -- ... and a guest who registered with their LINE account (Source = 3).
-    INSERT dbo.MeetingParticipant
-        (MeetingNo, ParticipantType, Source, GuestKey, GuestName, GuestOrg, GuestTitle, CreateTime)
-    VALUES (@M4, 2, 3, 'G0000000000000demo1', N'趙子琳', N'示範顧問公司', N'顧問', DATEADD(MINUTE, 1, @Yday2));
+    -- ... and a guest who registered with their LINE account (source = 3).
+    INSERT dbo.participant
+        (meeting_no, source, guest_key, guest_name, guest_org, guest_title, create_time)
+    VALUES (@M4, 3, 'G0000000000000demo1', N'趙子琳', N'示範顧問公司', N'顧問', DATEADD(MINUTE, 1, @Yday2));
 
     -- Sign-in records point at a participant row, never at a name.
     -- Yesterday: most people signed in/out; 30001 was signed in by 20001 (proxy); 40002 absent.
     -- Yesterday (open meeting): the host, the walk-in and the guest attended; 60001 was absent.
     -- Today: two people have already signed in.
-    INSERT dbo.MeetingAttendance
-        (ParticipantID, SignInTime, SignOutTime, ProxyUser, UpdateUser, UpdateTime)
-    SELECT p.ParticipantID, v.SignInTime, v.SignOutTime, v.Proxy, v.UpdateUser, v.SignInTime
+    INSERT dbo.attendance
+        (participant_id, in_time, out_time, proxy_emp_no, update_user, update_time)
+    SELECT p.participant_id, v.in_time, v.out_time, v.proxy_emp_no, v.update_user, v.in_time
     FROM (VALUES
             (@M2, '10001', NULL, DATEADD(MINUTE, -5, @Yday),  DATEADD(MINUTE, 92, @Yday),  NULL,    '10001'),
             (@M2, '20001', NULL, DATEADD(MINUTE, -2, @Yday),  DATEADD(MINUTE, 91, @Yday),  NULL,    '20001'),
@@ -263,10 +263,10 @@ BEGIN
                                  DATEADD(MINUTE,  2, @Yday2), DATEADD(MINUTE, 58, @Yday2), NULL,    NULL),
             (@M1, '10002', NULL, DATEADD(MINUTE,  2, @Today), NULL,                        NULL,    '10002'),
             (@M1, '20001', NULL, DATEADD(MINUTE,  5, @Today), NULL,                        NULL,    '20001')
-         ) AS v (MeetingNo, EmployeeNo, GuestKey, SignInTime, SignOutTime, Proxy, UpdateUser)
-    JOIN dbo.MeetingParticipant AS p
-      ON p.MeetingNo = v.MeetingNo
-     AND (p.EmployeeNo = v.EmployeeNo OR p.GuestKey = v.GuestKey);
+         ) AS v (meeting_no, emp_no, guest_key, in_time, out_time, proxy_emp_no, update_user)
+    JOIN dbo.participant AS p
+      ON p.meeting_no = v.meeting_no
+     AND (p.emp_no = v.emp_no OR p.guest_key = v.guest_key);
 
     PRINT 'LineMeeting: demo meetings created.';
 END

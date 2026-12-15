@@ -35,7 +35,7 @@ internal static class LineEndpoints
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
             await connection.OpenAsync();
 
-            string employeeNo;
+            string empNo;
             await using (var loginCommand = new SqlCommand("dbo.Login_Check", connection) { CommandType = CommandType.StoredProcedure })
             {
                 loginCommand.Parameters.Add("@LogAccount", SqlDbType.NVarChar, 100).Value = account;
@@ -54,10 +54,10 @@ internal static class LineEndpoints
                     return Results.Json(new { success = false, message = "帳號或密碼輸入錯誤。" }, statusCode: 401);
                 }
                 LoginThrottle.Reset(account);
-                employeeNo = Db.Output(operatorParameter);
+                empNo = Db.Output(operatorParameter);
             }
 
-            if (string.IsNullOrWhiteSpace(employeeNo))
+            if (string.IsNullOrWhiteSpace(empNo))
                 return Results.Json(new { success = false, message = "登入成功，但未取得員工編號。" }, statusCode: 500);
 
             // 一個 LINE 帳號只能綁定一位員工，改綁與清除舊對應都在 dbo.BindLineUser 內以交易完成。
@@ -66,307 +66,95 @@ internal static class LineEndpoints
             {
                 await using var bindCommand = new SqlCommand("dbo.BindLineUser", connection) { CommandType = CommandType.StoredProcedure };
                 bindCommand.Parameters.Add("@LineUserID", SqlDbType.NVarChar, 100).Value = verification.LineUserId;
-                bindCommand.Parameters.Add("@EmployeeNo", SqlDbType.VarChar, 20).Value = employeeNo;
+                bindCommand.Parameters.Add("@EmpNo", SqlDbType.VarChar, 20).Value = empNo;
                 await bindCommand.ExecuteNonQueryAsync();
             }
             catch (SqlException exception)
             {
-                app.Logger.LogError(exception, "綁定 LINE 帳號失敗，員工編號 {EmployeeNo}", employeeNo);
+                app.Logger.LogError(exception, "綁定 LINE 帳號失敗，員工編號 {EmpNo}", empNo);
                 return Results.Json(new { success = false, message = "綁定失敗，請稍後再試或聯絡系統管理員。" }, statusCode: 500);
             }
 
-            return Results.Ok(new { success = true, employeeNo, message = "已完成綁定。" });
+            return Results.Ok(new { success = true, empNo, message = "已完成綁定。" });
         }).AllowAnonymous();
 
-        // 身分一律由後端向 LINE 驗證 ID Token 取得，網址不再夾帶使用者代號。
-        // 取得的 LINE 使用者代號對應 LineDB.dbo.UserInfo.UserID，不是員工編號 SNTOPID。
+        // 掃 QR Code 進入會議：向 LINE 驗證身分，有綁定員工的是院內人員，沒有的是訪客
         app.MapPost("/api/liff/meeting/authorize", async (
-            LiffAuthRequest request,
-            IDataProtectionProvider dataProtectionProvider,
-            IHttpClientFactory httpClientFactory,
-            IConfiguration configuration) =>
+            LiffAuthRequest request, IDataProtectionProvider provider, IHttpClientFactory httpClientFactory, IConfiguration configuration) =>
         {
-            if (!string.Equals(request.Type?.Trim(), "meeting", StringComparison.OrdinalIgnoreCase))
-                return Results.BadRequest(new { success = false, code = "INVALID_TYPE", message = "不支援的會議入口類型。" });
-            if (string.IsNullOrWhiteSpace(request.MeetingToken))
-                return Results.BadRequest(new { success = false, code = "MISSING_MEETING_TOKEN", message = "缺少會議 Token。" });
+            if (request.Type != "meeting" || string.IsNullOrWhiteSpace(request.QrToken))
+                return Results.BadRequest(new { success = false, message = "QR Code 內容不正確。" });
             var verification = await VerifyLineIdToken(httpClientFactory, configuration, request.IdToken);
             if (!verification.Ok)
                 return Results.Json(new { success = false, code = "INVALID_ID_TOKEN", message = verification.Error }, statusCode: 401);
 
-            var effectiveUserId = verification.LineUserId;
-
-            string employeeNo = "";
-            string employeeName = "";
-            string departmentId = "";
-            string departmentName = "";
-            string dutyName = "";
-            var linkedInternalUser = false;
-
-            await using (var lineConnection = new SqlConnection(Db.GetConnection(configuration, "LineDb")))
-            {
-                await lineConnection.OpenAsync();
-                const string userSql = """
-                    SELECT TOP (1)
-                        LTRIM(RTRIM(SNTOPID)) AS EmployeeNo,
-                        LTRIM(RTRIM(CNM)) AS EmployeeName,
-                        ISNULL(LTRIM(RTRIM(DPID)), N'') AS DepartmentID,
-                        ISNULL(LTRIM(RTRIM(DPCNM)), N'') AS DepartmentName,
-                        ISNULL(LTRIM(RTRIM(DUTNM)), N'') AS DutyName
-                    FROM dbo.UserInfo
-                    WHERE UserID = @LineUserID;
-                    """;
-                await using var userCommand = new SqlCommand(userSql, lineConnection);
-                userCommand.Parameters.Add("@LineUserID", SqlDbType.NVarChar, 100).Value = effectiveUserId;
-                await using var userReader = await userCommand.ExecuteReaderAsync();
-                if (await userReader.ReadAsync())
-                {
-                    linkedInternalUser = true;
-                    employeeNo = userReader["EmployeeNo"].ToString()?.Trim() ?? "";
-                    employeeName = userReader["EmployeeName"].ToString()?.Trim() ?? "";
-                    departmentId = userReader["DepartmentID"].ToString()?.Trim() ?? "";
-                    departmentName = userReader["DepartmentName"].ToString()?.Trim() ?? "";
-                    dutyName = userReader["DutyName"].ToString()?.Trim() ?? "";
-                }
-            }
-
-            await using var meetingConnection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
-            await meetingConnection.OpenAsync();
-            const string meetingSql = """
-                SELECT TOP (1)
-                    m.MeetingNo, m.MeetingName, m.MeetingSubName,
-                    m.StartTime, m.EndTime,
-                    m.LocationType, m.RoomID, m.CustomLocation,
-                    m.Host1, m.Host2, m.Host3,
-                    m.CreateUser, m.Description,
-                    ISNULL(m.AllowWalkIn, 0) AS AllowWalkIn,
-                    ISNULL(m.ExpectedCount, 0) AS ExpectedCount,
-                    CASE
-                        WHEN NULLIF(@EmployeeNo, '') IS NOT NULL AND
-                             (@EmployeeNo = m.CreateUser
-                              OR @EmployeeNo IN (m.Host1, m.Host2, m.Host3)) THEN N'host'
-                        WHEN NULLIF(@EmployeeNo, '') IS NOT NULL AND EXISTS (
-                            SELECT 1 FROM dbo.MeetingParticipant p
-                            WHERE p.MeetingNo = m.MeetingNo
-                              AND p.ParticipantType = 1
-                              AND p.EmployeeNo = @EmployeeNo
-                        ) THEN N'participant'
-                        ELSE N'none'
-                    END AS Relation
-                FROM dbo.Meeting m
-                WHERE m.QRCode = @Token
-                  AND ISNULL(m.IsDeleted, 0) = 0;
-                """;
-            await using var meetingCommand = new SqlCommand(meetingSql, meetingConnection);
-            meetingCommand.Parameters.Add("@Token", SqlDbType.VarChar, 100).Value = request.MeetingToken.Trim();
-            meetingCommand.Parameters.Add("@EmployeeNo", SqlDbType.VarChar, 20).Value = linkedInternalUser ? employeeNo : "";
-            await using var meetingReader = await meetingCommand.ExecuteReaderAsync();
-            if (!await meetingReader.ReadAsync())
-                return Results.NotFound(new { success = false, code = "MEETING_NOT_FOUND", message = "此 QR Code 無效或找不到會議資料。" });
-
-            var relation = meetingReader["Relation"].ToString() ?? "none";
-            var allowWalkIn = Convert.ToBoolean(meetingReader["AllowWalkIn"]);
-            var expectedCount = Convert.ToInt32(meetingReader["ExpectedCount"]);
-
-            if (!linkedInternalUser && !allowWalkIn)
-            {
-                return Results.Json(new
-                {
-                    success = false,
-                    code = "ACCOUNT_NOT_LINKED",
-                    message = "本會議不允許非指定名單人員加入。"
-                }, statusCode: 403);
-            }
-
-            if (linkedInternalUser && relation == "none" && !allowWalkIn)
-                return Results.Json(new { success = false, code = "NOT_INVITED", message = "本會議不允許非指定名單人員加入。" }, statusCode: 403);
-            if (linkedInternalUser && relation == "none" && allowWalkIn)
-                relation = "guest";
-            if (!linkedInternalUser)
-                relation = "externalGuest";
-
-            var start = Convert.ToDateTime(meetingReader["StartTime"]);
-            var end = Convert.ToDateTime(meetingReader["EndTime"]);
-            var locationType = Convert.ToInt32(meetingReader["LocationType"]);
-            var roomId = meetingReader["RoomID"] is DBNull ? "" : meetingReader["RoomID"].ToString();
-            var customLocation = meetingReader["CustomLocation"] is DBNull ? "" : meetingReader["CustomLocation"].ToString();
-            var meetingNo = meetingReader["MeetingNo"].ToString() ?? "";
-            var meetingName = meetingReader["MeetingName"].ToString() ?? "";
-            var meetingSubName = meetingReader["MeetingSubName"] is DBNull ? "" : meetingReader["MeetingSubName"].ToString() ?? "";
-            var note = meetingReader["Description"] is DBNull ? "" : meetingReader["Description"].ToString() ?? "";
-            await meetingReader.CloseAsync();
-            var location = await Db.GetLocationName(meetingConnection, locationType, roomId, customLocation);
-
-            if (TaipeiTime.Now > end.AddMinutes(SignInRule.CloseMinutesAfterEnd))
-            {
-                return Results.Json(new
-                {
-                    success = false,
-                    code = "MEETING_CLOSED",
-                    message = $"此會議已結束。{meetingName}｜{start:yyyy/MM/dd HH:mm}～{end:HH:mm}"
-                }, statusCode: StatusCodes.Status410Gone);
-            }
-
-            var sessionEmployeeNo = linkedInternalUser ? employeeNo : QrToken.MakeGuestKey(effectiveUserId);
-
-            // 訪客再次掃碼（例如回來簽退）時帶入上次填寫的資料，不必重填。
-            // 以前每次都要重填，只要和第一次打得不一樣，就會找不到原本的簽到紀錄。
-            var guestProfile = linkedInternalUser ? null : await ParticipantHelper.FindGuestProfile(meetingConnection, meetingNo, sessionEmployeeNo);
-            var guestName = guestProfile?.Name;
-            var guestOrganization = guestProfile?.Organization;
-            var guestTitle = guestProfile?.Title;
-
-            var requiresProfile = !linkedInternalUser && guestProfile is null;
-            var mobileSession = MobileSession.CreateMobileSession(
-                dataProtectionProvider,
-                linkedInternalUser ? 1 : 2,
-                sessionEmployeeNo,
-                meetingNo,
-                request.MeetingToken.Trim(),
-                end,
-                guestName: guestName,
-                guestOrg: guestOrganization,
-                guestTitle: guestTitle);
-
-            return Results.Ok(new
-            {
-                success = true,
-                requiresProfile,
-                mobileSession,
-                user = new
-                {
-                    lineUserId = effectiveUserId,
-                    lineDisplayName = verification.DisplayName,
-                    employeeNo = linkedInternalUser ? employeeNo : sessionEmployeeNo,
-                    employeeId = linkedInternalUser ? employeeNo : sessionEmployeeNo,
-                    sntopid = linkedInternalUser ? employeeNo : "",
-                    userID = effectiveUserId,
-                    name = linkedInternalUser ? employeeName : guestName ?? "",
-                    departmentId = linkedInternalUser ? departmentId : "",
-                    dpid = linkedInternalUser ? departmentId : "",
-                    department = linkedInternalUser ? departmentName : guestOrganization ?? "",
-                    dpcnm = linkedInternalUser ? departmentName : "",
-                    title = linkedInternalUser ? dutyName : guestTitle ?? "",
-                    dutnm = linkedInternalUser ? dutyName : "",
-                    participantType = linkedInternalUser ? "Internal" : "External",
-                    requiresProfile
-                },
-                meeting = new
-                {
-                    meetingNo,
-                    id = meetingNo,
-                    name = meetingName,
-                    subName = meetingSubName,
-                    date = start.ToString("yyyy-MM-dd"),
-                    start = start.ToString("HH:mm"),
-                    end = end.ToString("HH:mm"),
-                    checkInOpenAt = start.AddMinutes(-SignInRule.OpenMinutesBeforeStart).ToString("yyyy-MM-ddTHH:mm:ss"),
-                    startDateTime = start.ToString("yyyy-MM-ddTHH:mm:ss"),
-                    endDateTime = end.ToString("yyyy-MM-ddTHH:mm:ss"),
-                    location,
-                    note,
-                    relation,
-                    allowWalkIn,
-                    expectedCount,
-                    requiresProfile
-                }
-            });
+            var staff = await FindStaff(configuration, "UserID", verification.LineUserId);
+            return staff != null
+                ? await EnterMeeting(provider, configuration, request.QrToken, staff, null)
+                : await EnterMeeting(provider, configuration, request.QrToken, null, QrToken.MakeGuestKey(verification.LineUserId));
         }).AllowAnonymous();
 
-        // 未綁定 UserInfo 的 LINE 使用者，在開放式會議中自行填寫基本資料。
+        // 訪客第一次進入開放式會議時填寫單位、姓名、職稱
         app.MapPost("/api/meetings/{meetingNo}/guest-profile", async (
-            string meetingNo,
-            GuestProfileRequest request,
-            HttpRequest httpRequest,
-            IDataProtectionProvider dataProtectionProvider,
-            IConfiguration configuration) =>
+            string meetingNo, GuestProfileRequest request, HttpRequest httpRequest, IDataProtectionProvider provider, IConfiguration configuration) =>
         {
-            if (!MobileSession.TryReadMobileSession(httpRequest, dataProtectionProvider, out var mobileSession))
-                return MobileSession.SessionExpired();
-            if (!string.Equals(mobileSession!.MeetingNo, meetingNo.Trim(), StringComparison.OrdinalIgnoreCase)
-                || mobileSession.ParticipantType != 2)
+            var session = MobileSession.Read(httpRequest, provider);
+            if (session == null || session.MeetingNo != meetingNo.Trim() || !session.IsGuest)
                 return MobileSession.SessionExpired();
 
             var name = request.Name?.Trim() ?? "";
-            var organization = request.Organization?.Trim() ?? "";
+            var org = request.Organization?.Trim() ?? "";
             var title = request.Title?.Trim() ?? "";
-            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(organization) || string.IsNullOrWhiteSpace(title))
-                return Results.BadRequest(new { success = false, message = "請完整輸入單位、姓名及職稱後再繼續。" });
+            if (name == "" || org == "" || title == "")
+                return Results.BadRequest(new { success = false, message = "請填寫單位、姓名和職稱。" });
 
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
             await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable);
             try
             {
-                DateTime endTime;
-                bool allowOpen;
-                await using (var meetingCommand = new SqlCommand("""
-                    SELECT EndTime, ISNULL(AllowWalkIn, 0)
-                    FROM dbo.Meeting WITH (UPDLOCK, HOLDLOCK)
-                    WHERE MeetingNo = @MeetingNo AND QRCode = @Token AND ISNULL(IsDeleted,0)=0;
+                DateTime end;
+                await using (var check = new SqlCommand("""
+                    SELECT end_time, walk_in FROM dbo.meeting WITH (UPDLOCK, HOLDLOCK)
+                    WHERE meeting_no = @MeetingNo AND qr_token = @QrToken AND deleted = 0;
                     """, connection, tx))
                 {
-                    meetingCommand.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo.Trim();
-                    meetingCommand.Parameters.Add("@Token", SqlDbType.VarChar, 100).Value = mobileSession.MeetingToken;
-                    await using var reader = await meetingCommand.ExecuteReaderAsync();
-                    if (!await reader.ReadAsync()) throw new InvalidOperationException("找不到會議或 QR Token 已失效。");
-                    endTime = Convert.ToDateTime(reader[0]);
-                    allowOpen = Convert.ToBoolean(reader[1]);
+                    check.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo.Trim();
+                    check.Parameters.Add("@QrToken", SqlDbType.VarChar, 100).Value = session.QrToken;
+                    await using var reader = await check.ExecuteReaderAsync();
+                    if (!await reader.ReadAsync()) throw new InvalidOperationException("找不到會議，或 QR Code 已經更新。");
+                    if (!Convert.ToBoolean(reader["walk_in"])) throw new InvalidOperationException("這場會議不開放非名單人員加入。");
+                    end = Convert.ToDateTime(reader["end_time"]);
                 }
-                if (!allowOpen)
-                    throw new InvalidOperationException("此會議不允許非名單人員加入。");
-                if (TaipeiTime.Now > endTime.AddMinutes(SignInRule.CloseMinutesAfterEnd))
-                    throw new InvalidOperationException("此會議已結束，無法再建立簽到資料。");
+                if (TaipeiTime.Now > end.AddMinutes(SignInRule.CloseMinutesAfterEnd))
+                    throw new InvalidOperationException("會議已經結束。");
 
-                // 訪客以 GuestKey（LINE 使用者代號的單向雜湊）識別，每場會議一位訪客只有一列。
-                // 修改姓名或單位只會更新這一列，簽到紀錄是以 ParticipantID 連結，不會因此對不上。
-                // UX_MeetingParticipant_Guest 唯一索引確保連點兩次也不會建立兩筆。
-                const string upsertSql = """
-                    UPDATE dbo.MeetingParticipant WITH (UPDLOCK, HOLDLOCK)
-                    SET GuestName = @Name,
-                        GuestOrg = @Organization,
-                        GuestTitle = @Title,
-                        UpdateTime = GETDATE()
-                    WHERE MeetingNo = @MeetingNo AND GuestKey = @GuestKey;
+                // 同一位訪客在一場會議只有一列（ux_participant_guest），改資料就更新那一列
+                await using (var save = new SqlCommand("""
+                    UPDATE dbo.participant
+                    SET guest_name = @Name, guest_org = @Org, guest_title = @Title, update_time = GETDATE()
+                    WHERE meeting_no = @MeetingNo AND guest_key = @GuestKey;
 
                     IF @@ROWCOUNT = 0
-                        INSERT dbo.MeetingParticipant
-                            (MeetingNo, ParticipantType, Source, GuestKey,
-                             GuestName, GuestOrg, GuestTitle, CreateTime)
-                        VALUES
-                            (@MeetingNo, 2, 3, @GuestKey, @Name, @Organization, @Title, GETDATE());
-                    """;
-                await using var upsert = new SqlCommand(upsertSql, connection, tx);
-                upsert.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo.Trim();
-                upsert.Parameters.Add("@GuestKey", SqlDbType.VarChar, 20).Value = mobileSession.EmployeeNo;
-                upsert.Parameters.Add("@Name", SqlDbType.NVarChar, 100).Value = name;
-                upsert.Parameters.Add("@Organization", SqlDbType.NVarChar, 200).Value = organization;
-                upsert.Parameters.Add("@Title", SqlDbType.NVarChar, 100).Value = title;
-                await upsert.ExecuteNonQueryAsync();
+                        INSERT dbo.participant (meeting_no, source, guest_key, guest_name, guest_org, guest_title)
+                        VALUES (@MeetingNo, 3, @GuestKey, @Name, @Org, @Title);
+                    """, connection, tx))
+                {
+                    save.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo.Trim();
+                    save.Parameters.Add("@GuestKey", SqlDbType.VarChar, 20).Value = session.Id;
+                    save.Parameters.Add("@Name", SqlDbType.NVarChar, 100).Value = name;
+                    save.Parameters.Add("@Org", SqlDbType.NVarChar, 200).Value = org;
+                    save.Parameters.Add("@Title", SqlDbType.NVarChar, 100).Value = title;
+                    await save.ExecuteNonQueryAsync();
+                }
                 await tx.CommitAsync();
 
-                var refreshedSession = MobileSession.CreateMobileSession(
-                    dataProtectionProvider, 2, mobileSession.EmployeeNo, meetingNo.Trim(), mobileSession.MeetingToken,
-                    endTime, name, organization, title);
-
+                var newSession = MobileSession.Create(provider, true, session.Id, meetingNo, session.QrToken, end, name, org, title);
                 return Results.Ok(new
                 {
                     success = true,
-                    mobileSession = refreshedSession,
-                    user = new
-                    {
-                        employeeNo = mobileSession.EmployeeNo,
-                        employeeId = mobileSession.EmployeeNo,
-                        sntopid = "",
-                        userID = mobileSession.EmployeeNo,
-                        name,
-                        department = organization,
-                        dpcnm = organization,
-                        title,
-                        dutnm = title,
-                        participantType = "External",
-                        requiresProfile = false
-                    }
+                    mobileSession = newSession,
+                    user = new { empNo = "", name, department = org, title, isGuest = true }
                 });
             }
             catch (Exception ex)
@@ -376,196 +164,98 @@ internal static class LineEndpoints
             }
         }).AllowAnonymous();
 
+        // 開發用：不經過 LINE，直接用員工編號或訪客身分進入會議
         if (app.Environment.IsDevelopment())
         {
-            app.MapPost("/api/dev/mobile-guest-session", async (
-                DevMobileGuestSessionRequest request,
-                IDataProtectionProvider dataProtectionProvider,
-                IConfiguration configuration) =>
+            app.MapPost("/api/dev/mobile-session", async (DevMobileSessionRequest request, IDataProtectionProvider provider, IConfiguration configuration) =>
             {
-                var meetingToken = request.MeetingToken?.Trim() ?? "";
-                if (string.IsNullOrWhiteSpace(meetingToken))
-                    return Results.BadRequest(new { success = false, message = "測試模式需要 Meeting Token。" });
-
-                await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
-                await connection.OpenAsync();
-                const string sql = """
-                    SELECT TOP (1) MeetingNo, MeetingName, MeetingSubName, StartTime, EndTime,
-                           LocationType, RoomID, CustomLocation, Description,
-                           ISNULL(AllowWalkIn,0) AS AllowWalkIn,
-                           ISNULL(ExpectedCount,0) AS ExpectedCount
-                    FROM dbo.Meeting
-                    WHERE QRCode=@Token AND ISNULL(IsDeleted,0)=0;
-                    """;
-                await using var command = new SqlCommand(sql, connection);
-                command.Parameters.Add("@Token", SqlDbType.VarChar, 100).Value = meetingToken;
-                await using var reader = await command.ExecuteReaderAsync();
-                if (!await reader.ReadAsync())
-                    return Results.NotFound(new { success = false, message = "找不到此 Meeting Token 對應的會議。" });
-                if (!Convert.ToBoolean(reader["AllowWalkIn"]))
-                    return Results.BadRequest(new { success = false, message = "此會議未開放非名單人員加入，無法測試未綁定 UserID 流程。" });
-
-                var meetingNo = reader["MeetingNo"].ToString() ?? "";
-                var meetingName = reader["MeetingName"].ToString() ?? "";
-                var meetingSubName = reader["MeetingSubName"] is DBNull ? "" : reader["MeetingSubName"].ToString() ?? "";
-                var start = Convert.ToDateTime(reader["StartTime"]);
-                var end = Convert.ToDateTime(reader["EndTime"]);
-                var locationType = Convert.ToInt32(reader["LocationType"]);
-                var roomId = reader["RoomID"] is DBNull ? "" : reader["RoomID"].ToString();
-                var customLocation = reader["CustomLocation"] is DBNull ? "" : reader["CustomLocation"].ToString();
-                var note = reader["Description"] is DBNull ? "" : reader["Description"].ToString() ?? "";
-                var expectedCount = Convert.ToInt32(reader["ExpectedCount"]);
-                await reader.CloseAsync();
-                var location = await Db.GetLocationName(connection, locationType, roomId, customLocation);
-
-                var devLineUserId = "UDEVUNLINKED000000000000000000001";
-                var guestKey = QrToken.MakeGuestKey(devLineUserId);
-                var guestProfile = await ParticipantHelper.FindGuestProfile(connection, meetingNo, guestKey);
-                var requiresProfile = guestProfile is null;
-                var session = MobileSession.CreateMobileSession(dataProtectionProvider, 2, guestKey, meetingNo, meetingToken, end,
-                    guestProfile?.Name, guestProfile?.Organization, guestProfile?.Title);
-                return Results.Ok(new
-                {
-                    success = true, requiresProfile, mobileSession = session,
-                    user = new { lineUserId = devLineUserId, employeeNo = guestKey, employeeId = guestKey, userID = devLineUserId, name = guestProfile?.Name ?? "", department = guestProfile?.Organization ?? "", title = guestProfile?.Title ?? "", participantType = "External", requiresProfile },
-                    meeting = new { meetingNo, id = meetingNo, name = meetingName, subName = meetingSubName, date = start.ToString("yyyy-MM-dd"), start = start.ToString("HH:mm"), end = end.ToString("HH:mm"), checkInOpenAt = start.AddMinutes(-SignInRule.OpenMinutesBeforeStart).ToString("yyyy-MM-ddTHH:mm:ss"), startDateTime = start.ToString("yyyy-MM-ddTHH:mm:ss"), endDateTime = end.ToString("yyyy-MM-ddTHH:mm:ss"), location, note, relation = "externalGuest", allowWalkIn = true, expectedCount, requiresProfile }
-                });
+                var staff = await FindStaff(configuration, "SNTOPID", request.EmpNo?.Trim() ?? "");
+                if (staff == null)
+                    return Results.NotFound(new { success = false, message = "找不到這個員工編號。" });
+                return await EnterMeeting(provider, configuration, request.QrToken ?? "", staff, null);
             }).AllowAnonymous();
 
-            app.MapPost("/api/dev/mobile-session", async (
-                DevMobileSessionRequest request,
-                IDataProtectionProvider dataProtectionProvider,
-                IConfiguration configuration) =>
-            {
-                var employeeNoInput = request.EmployeeNo?.Trim() ?? "";
-                var meetingToken = request.MeetingToken?.Trim() ?? "";
-                if (string.IsNullOrWhiteSpace(employeeNoInput) || string.IsNullOrWhiteSpace(meetingToken))
-                    return Results.BadRequest(new { success = false, message = "測試模式需要員工編號與 Meeting Token。" });
-
-                string employeeNo;
-                string employeeName;
-                string departmentId;
-                string departmentName;
-                string dutyName;
-                await using (var lineConnection = new SqlConnection(Db.GetConnection(configuration, "LineDb")))
-                {
-                    await lineConnection.OpenAsync();
-                    const string userSql = """
-                        SELECT TOP (1)
-                            LTRIM(RTRIM(SNTOPID)) AS EmployeeNo,
-                            LTRIM(RTRIM(CNM)) AS EmployeeName,
-                            ISNULL(LTRIM(RTRIM(DPID)), N'') AS DepartmentID,
-                            ISNULL(LTRIM(RTRIM(DPCNM)), N'') AS DepartmentName,
-                            ISNULL(LTRIM(RTRIM(DUTNM)), N'') AS DutyName
-                        FROM dbo.UserInfo
-                        WHERE SNTOPID = @EmployeeNo;
-                        """;
-                    await using var userCommand = new SqlCommand(userSql, lineConnection);
-                    userCommand.Parameters.Add("@EmployeeNo", SqlDbType.NVarChar, 100).Value = employeeNoInput;
-                    await using var userReader = await userCommand.ExecuteReaderAsync();
-                    if (!await userReader.ReadAsync())
-                        return Results.NotFound(new { success = false, message = "測試員工編號找不到院內人員資料。" });
-
-                    employeeNo = userReader["EmployeeNo"].ToString()?.Trim() ?? employeeNoInput;
-                    employeeName = userReader["EmployeeName"].ToString()?.Trim() ?? "";
-                    departmentId = userReader["DepartmentID"].ToString()?.Trim() ?? "";
-                    departmentName = userReader["DepartmentName"].ToString()?.Trim() ?? "";
-                    dutyName = userReader["DutyName"].ToString()?.Trim() ?? "";
-                }
-
-                await using var meetingConnection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
-                await meetingConnection.OpenAsync();
-                const string meetingSql = """
-                    SELECT TOP (1)
-                        m.MeetingNo, m.MeetingName, m.MeetingSubName,
-                        m.StartTime, m.EndTime,
-                        m.LocationType, m.RoomID, m.CustomLocation,
-                        m.Host1, m.Host2, m.Host3,
-                        m.CreateUser, m.Description,
-                        ISNULL(m.AllowWalkIn, 0) AS AllowWalkIn,
-                        ISNULL(m.ExpectedCount, 0) AS ExpectedCount,
-                        CASE
-                            WHEN @EmployeeNo = m.CreateUser
-                              OR @EmployeeNo IN (m.Host1, m.Host2, m.Host3) THEN N'host'
-                            WHEN EXISTS (
-                                SELECT 1 FROM dbo.MeetingParticipant p
-                                WHERE p.MeetingNo = m.MeetingNo
-                                  AND p.ParticipantType = 1
-                                  AND p.EmployeeNo = @EmployeeNo
-                            ) THEN N'participant'
-                            ELSE N'none'
-                        END AS Relation
-                    FROM dbo.Meeting m
-                    WHERE m.QRCode = @Token
-                      AND ISNULL(m.IsDeleted, 0) = 0;
-                    """;
-                await using var meetingCommand = new SqlCommand(meetingSql, meetingConnection);
-                meetingCommand.Parameters.Add("@Token", SqlDbType.VarChar, 100).Value = meetingToken;
-                meetingCommand.Parameters.Add("@EmployeeNo", SqlDbType.VarChar, 20).Value = employeeNo;
-                await using var meetingReader = await meetingCommand.ExecuteReaderAsync();
-                if (!await meetingReader.ReadAsync())
-                    return Results.NotFound(new { success = false, message = "找不到此 Meeting Token 對應的會議。" });
-
-                var relation = meetingReader["Relation"].ToString() ?? "none";
-                var allowWalkIn = Convert.ToBoolean(meetingReader["AllowWalkIn"]);
-                if (relation == "none" && !allowWalkIn)
-                    return Results.Json(new { success = false, message = "此測試員工不在本次會議名單中。" }, statusCode: 403);
-                if (relation == "none") relation = "guest";
-
-                var start = Convert.ToDateTime(meetingReader["StartTime"]);
-                var end = Convert.ToDateTime(meetingReader["EndTime"]);
-                var locationType = Convert.ToInt32(meetingReader["LocationType"]);
-                var roomId = meetingReader["RoomID"] is DBNull ? "" : meetingReader["RoomID"].ToString();
-                var customLocation = meetingReader["CustomLocation"] is DBNull ? "" : meetingReader["CustomLocation"].ToString();
-                var meetingNo = meetingReader["MeetingNo"].ToString() ?? "";
-                var meetingName = meetingReader["MeetingName"].ToString() ?? "";
-                var meetingSubName = meetingReader["MeetingSubName"] is DBNull ? "" : meetingReader["MeetingSubName"].ToString() ?? "";
-                var note = meetingReader["Description"] is DBNull ? "" : meetingReader["Description"].ToString() ?? "";
-                var expectedCount = Convert.ToInt32(meetingReader["ExpectedCount"]);
-                await meetingReader.CloseAsync();
-                var location = await Db.GetLocationName(meetingConnection, locationType, roomId, customLocation);
-
-                var mobileSession = MobileSession.CreateMobileSession(dataProtectionProvider, 1, employeeNo, meetingNo, meetingToken, end);
-                return Results.Ok(new
-                {
-                    success = true,
-                    mobileSession,
-                    user = new
-                    {
-                        employeeNo,
-                        employeeId = employeeNo,
-                        sntopid = employeeNo,
-                        userID = employeeNo,
-                        name = employeeName,
-                        departmentId,
-                        dpid = departmentId,
-                        department = departmentName,
-                        dpcnm = departmentName,
-                        title = dutyName,
-                        dutnm = dutyName
-                    },
-                    meeting = new
-                    {
-                        meetingNo,
-                        id = meetingNo,
-                        name = meetingName,
-                        subName = meetingSubName,
-                        date = start.ToString("yyyy-MM-dd"),
-                        start = start.ToString("HH:mm"),
-                        end = end.ToString("HH:mm"),
-                        checkInOpenAt = start.AddMinutes(-SignInRule.OpenMinutesBeforeStart).ToString("yyyy-MM-ddTHH:mm:ss"),
-                        startDateTime = start.ToString("yyyy-MM-ddTHH:mm:ss"),
-                        endDateTime = end.ToString("yyyy-MM-ddTHH:mm:ss"),
-                        location,
-                        note,
-                        relation,
-                        allowWalkIn,
-                        expectedCount,
-                        meetingToken
-                    }
-                });
-            }).AllowAnonymous();
+            app.MapPost("/api/dev/mobile-guest-session", async (DevMobileGuestSessionRequest request, IDataProtectionProvider provider, IConfiguration configuration) =>
+                await EnterMeeting(provider, configuration, request.QrToken ?? "", null, QrToken.MakeGuestKey("UDEVUNLINKED000000000000000000001")))
+                .AllowAnonymous();
         }
+    }
+
+    private record Staff(string EmpNo, string Name, string DepartmentId, string Department, string Title);
+
+    // column 是 UserID（LINE 使用者代號）或 SNTOPID（員工編號）
+    private static async Task<Staff?> FindStaff(IConfiguration configuration, string column, string value)
+    {
+        await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
+        await connection.OpenAsync();
+        await using var command = new SqlCommand($"""
+            SELECT SNTOPID, CNM, DPID, DPCNM, ISNULL(DUTNM, N'') AS DUTNM
+            FROM dbo.UserInfo
+            WHERE {column} = @Value;
+            """, connection);
+        command.Parameters.Add("@Value", SqlDbType.NVarChar, 100).Value = value;
+        await using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return null;
+        return new Staff(reader["SNTOPID"].ToString()!.Trim(), reader["CNM"].ToString()!.Trim(), reader["DPID"].ToString()!.Trim(),
+            reader["DPCNM"].ToString()!.Trim(), reader["DUTNM"].ToString()!.Trim());
+    }
+
+    // 院內人員傳 staff，訪客傳 guestKey。檢查能不能進這場會議，發手機簽到憑證
+    private static async Task<IResult> EnterMeeting(IDataProtectionProvider provider, IConfiguration configuration,
+        string qrToken, Staff? staff, string? guestKey)
+    {
+        await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
+        await connection.OpenAsync();
+
+        object meeting;
+        string meetingNo, relation;
+        DateTime end;
+        bool walkIn;
+        await using (var command = new SqlCommand(MeetingEndpoints.MeetingSelect + " WHERE m.qr_token = @QrToken AND m.deleted = 0;", connection))
+        {
+            command.Parameters.Add("@QrToken", SqlDbType.VarChar, 100).Value = qrToken.Trim();
+            command.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = staff?.EmpNo ?? "";
+            await using var reader = await command.ExecuteReaderAsync();
+            if (!await reader.ReadAsync())
+                return Results.NotFound(new { success = false, code = "MEETING_NOT_FOUND", message = "QR Code 無效，或找不到會議。" });
+            meetingNo = reader["meeting_no"].ToString()!;
+            relation = reader["relation"].ToString()!;
+            end = Convert.ToDateTime(reader["end_time"]);
+            walkIn = Convert.ToBoolean(reader["walk_in"]);
+            meeting = MeetingEndpoints.ReadMeeting(reader);
+        }
+
+        // 不在名單上的人（含訪客）只能進開放式會議；沒綁定的人可以先綁定院內帳號
+        if (staff == null && !walkIn)
+            return Results.Json(new { success = false, code = "ACCOUNT_NOT_LINKED", message = "這場會議只限名單內的院內人員，請先綁定院內帳號。" }, statusCode: 403);
+        if (relation == "none" && !walkIn)
+            return Results.Json(new { success = false, code = "NOT_INVITED", message = "這場會議不開放非名單人員加入。" }, statusCode: 403);
+        if (TaipeiTime.Now > end.AddMinutes(SignInRule.CloseMinutesAfterEnd))
+            return Results.Json(new { success = false, code = "MEETING_CLOSED", message = "這場會議已經結束。" }, statusCode: 410);
+
+        if (staff != null)
+        {
+            return Results.Ok(new
+            {
+                success = true,
+                requiresProfile = false,
+                mobileSession = MobileSession.Create(provider, false, staff.EmpNo, meetingNo, qrToken, end),
+                user = new { staff.EmpNo, staff.Name, staff.DepartmentId, staff.Department, staff.Title, isGuest = false },
+                meeting
+            });
+        }
+
+        // 訪客再掃一次（例如回來簽退）時，帶出上次填的資料
+        var profile = await ParticipantHelper.FindGuestProfile(connection, meetingNo, guestKey!);
+        return Results.Ok(new
+        {
+            success = true,
+            requiresProfile = profile == null,
+            mobileSession = MobileSession.Create(provider, true, guestKey!, meetingNo, qrToken, end,
+                profile?.Name, profile?.Organization, profile?.Title),
+            user = new { empNo = "", name = profile?.Name ?? "", department = profile?.Organization ?? "", title = profile?.Title ?? "", isGuest = true },
+            meeting
+        });
     }
 
     // 向 LINE 驗證前端送來的 ID Token，確認簽章與來源 channel，並取回 LINE 使用者代號（sub）。

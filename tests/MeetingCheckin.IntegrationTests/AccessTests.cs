@@ -27,7 +27,7 @@ public class AccessTests(ApiFactory factory)
         var client = factory.NewClient();
         await Api.LoginOrFailAsync(client, Demo.Host);
         var me = await client.GetFromJsonAsync<JsonElement>("/api/auth/me");
-        Assert.Equal("10001", me.GetProperty("employeeNo").GetString());
+        Assert.Equal("10001", me.GetProperty("empNo").GetString());
 
         await client.PostAsync("/api/auth/logout", null);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/auth/me")).StatusCode);

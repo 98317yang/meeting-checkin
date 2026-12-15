@@ -1,20 +1,19 @@
 initShell();
 const form = document.querySelector('#meetingForm');
 const user = getUser();
-const currentId = currentUserID();
-const editingId = new URLSearchParams(location.search).get('id');
+const editingNo = new URLSearchParams(location.search).get('no');
 const selected = new Map();
 const staffCache = new Map();
-const locationSelect = document.querySelector('#location');
+const roomSelect = document.querySelector('#room');
 const customLocation = document.querySelector('#customLocation');
 const participantChecklist = document.querySelector('#participantChecklist');
 const participantDept = document.querySelector('#participantDept');
 const selectedPeople = document.querySelector('#selectedPeople');
 const selectedCount = document.querySelector('#selectedCount');
-const walkIn = document.querySelector('#allowWalkIn');
+const walkIn = document.querySelector('#walkIn');
 const departmentOptions = document.querySelector('#departmentOptions');
 const meetingNote = document.querySelector('#meetingNote');
-let endTimeEdited = false;
+let isEndTimeEdited = false;
 let departments = [];
 let existing = null;
 
@@ -24,47 +23,40 @@ const hostControls = [
   [document.querySelector('#host3Dept'), document.querySelector('#host3'), true],
 ];
 
-if (!currentId) {
-  notifyWarning('登入資料缺少 UserID，請重新登入');
-  setTimeout(() => (location.href = './'), 900);
-}
-if (editingId) {
+if (editingNo) {
   document.title = '修改會議';
   pageHeading.textContent = '修改會議';
   pageDescription.textContent = '修改完成後，系統將更新最後存檔時間。';
   submitButton.textContent = '儲存修改';
-  cancelButton.href = `meeting-detail.html?id=${editingId}`;
+  cancelButton.href = `meeting-detail.html?no=${encodeURIComponent(editingNo)}`;
 }
 
-const deptLabel = (d) => `${d.departmentID} - ${d.departmentName}`;
+const deptLabel = (d) => `${d.departmentId} - ${d.department}`;
 function deptCode(value) {
   const v = (value || '').trim();
   if (!v) return '';
   const exact = departments.find(
     (d) =>
-      d.departmentID.toLowerCase() === v.toLowerCase() ||
+      d.departmentId.toLowerCase() === v.toLowerCase() ||
       deptLabel(d).toLowerCase() === v.toLowerCase(),
   );
-  if (exact) return exact.departmentID;
+  if (exact) return exact.departmentId;
   const before = v.split(' - ')[0].trim();
-  return departments.some((d) => d.departmentID.toLowerCase() === before.toLowerCase())
+  return departments.some((d) => d.departmentId.toLowerCase() === before.toLowerCase())
     ? before
     : '';
 }
 function setDeptInput(input, code) {
-  const d = departments.find((x) => x.departmentID === code);
+  const d = departments.find((x) => x.departmentId === code);
   input.value = d ? deptLabel(d) : code || '';
 }
 async function loadStaff(dept) {
   if (!dept) return [];
   if (!staffCache.has(dept))
-    staffCache.set(
-      dept,
-      cachedApi(`api/users?departmentId=${encodeURIComponent(dept)}`),
-    );
+    staffCache.set(dept, cachedApi(`api/users?departmentId=${encodeURIComponent(dept)}`));
   return await staffCache.get(dept);
 }
-async function fillHostPeople(deptInput, personSelect, optional = true, selectedId = '') {
+async function fillHostPeople(deptInput, personSelect, optional = true, selectedEmpNo = '') {
   const dept = deptCode(deptInput.value);
   if (!dept) {
     personSelect.innerHTML = optional
@@ -77,97 +69,64 @@ async function fillHostPeople(deptInput, personSelect, optional = true, selected
   personSelect.innerHTML =
     (optional ? '<option value="">不指定</option>' : '<option value="">請選擇人員</option>') +
     rows
-      .map(
-        (x) => `<option value="${esc(x.userID)}">${esc(x.name)}（${esc(x.employeeId)}）</option>`,
-      )
+      .map((x) => `<option value="${esc(x.empNo)}">${esc(x.name)}（${esc(x.empNo)}）</option>`)
       .join('');
-  if (selectedId) personSelect.value = selectedId;
+  if (selectedEmpNo) personSelect.value = selectedEmpNo;
 }
-async function setHost(index, userId) {
-  if (!userId) return;
-  try {
-    const result = await cachedApi(`api/users/profile/${encodeURIComponent(userId)}`);
-    const profile = result.user || {};
-    const dept = (profile.departmentId || profile.dpid || '').trim();
-    if (dept) {
-      setDeptInput(hostControls[index][0], dept);
-      await fillHostPeople(
-        hostControls[index][0],
-        hostControls[index][1],
-        hostControls[index][2],
-        userId,
-      );
-      return;
-    }
-  } catch {}
-  // 僅在個人資料查不到單位時才使用舊式逐單位搜尋作為相容備援。
-  for (const dept of departments.map((x) => x.departmentID)) {
-    const rows = await loadStaff(dept);
-    const person = rows.find((x) => x.userID === userId);
-    if (person) {
-      setDeptInput(hostControls[index][0], dept);
-      await fillHostPeople(
-        hostControls[index][0],
-        hostControls[index][1],
-        hostControls[index][2],
-        userId,
-      );
-      return;
-    }
-  }
+async function setHost(index, empNo) {
+  if (!empNo) return;
+  const [deptInput, personSelect, optional] = hostControls[index];
+  const person = await cachedApi(`api/users/${encodeURIComponent(empNo)}`);
+  setDeptInput(deptInput, person.departmentId);
+  await fillHostPeople(deptInput, personSelect, optional, empNo);
 }
-function hostIds() {
+function hostEmpNos() {
   return [host1.value, host2.value, host3.value].filter(Boolean);
 }
 async function renderSelected() {
-  const ids = new Set(hostIds());
+  const hostSet = new Set(hostEmpNos());
   const hostRows = (
     await Promise.all(
       hostControls.map(async (control, i) => {
-        const id = control[1].value;
-        if (!id) return null;
-        const dept = deptCode(control[0].value);
-        const rows = await loadStaff(dept);
-        const person = rows.find((x) => x.userID === id);
-        return {
-          ...(person || { userID: id, name: id, dept: '' }),
-          isHost: true,
-          hostIndex: i + 1,
-        };
+        const empNo = control[1].value;
+        if (!empNo) return null;
+        const rows = await loadStaff(deptCode(control[0].value));
+        const person = rows.find((x) => x.empNo === empNo);
+        return { ...(person || { empNo, name: empNo, department: '' }), hostIndex: i + 1 };
       }),
     )
   ).filter(Boolean);
-  const manual = [...selected.values()].filter((x) => !ids.has(x.userID));
-  selectedCount.textContent = new Set([...ids, ...manual.map((x) => x.userID)]).size;
+  const manual = [...selected.values()].filter((x) => !hostSet.has(x.empNo));
+  selectedCount.textContent = hostSet.size + manual.length;
   const hostHtml = hostRows.map(
     (x) =>
-      `<span class="selected-chip host-chip"><small>主持人 ${x.hostIndex}</small>${esc(x.dept || x.department || '未設定')}／${esc(x.name)}</span>`,
+      `<span class="selected-chip host-chip"><small>主持人 ${x.hostIndex}</small>${esc(x.department || '未設定')}／${esc(x.name)}</span>`,
   );
   const manualHtml = manual.map(
     (x) =>
-      `<span class="selected-chip"><small>院內</small>${esc(x.dept || x.department || '未設定')}／${esc(x.name)}<button type="button" data-id="${esc(x.userID)}">×</button></span>`,
+      `<span class="selected-chip"><small>院內</small>${esc(x.department || '未設定')}／${esc(x.name)}<button type="button" data-emp-no="${esc(x.empNo)}">×</button></span>`,
   );
   selectedPeople.innerHTML =
     hostHtml.length || manualHtml.length
       ? hostHtml.concat(manualHtml).join('')
       : '<span class="hint">尚未選擇人員</span>';
-  selectedPeople.querySelectorAll('button[data-id]').forEach(
+  selectedPeople.querySelectorAll('button[data-emp-no]').forEach(
     (b) =>
       (b.onclick = () => {
-        selected.delete(b.dataset.id);
+        selected.delete(b.dataset.empNo);
         renderSelected();
       }),
   );
 }
 let checklistRows = new Map();
 function renderChecklist(rows, { showDept = false, emptyText = '此單位目前沒有可選人員' } = {}) {
-  checklistRows = new Map(rows.map((x) => [x.userID, x]));
-  const taken = new Set([...selected.keys(), ...hostIds()]);
+  checklistRows = new Map(rows.map((x) => [x.empNo, x]));
+  const taken = new Set([...selected.keys(), ...hostEmpNos()]);
   participantChecklist.innerHTML = rows.length
     ? rows
         .map((x) => {
-          const already = taken.has(x.userID);
-          return `<label class="participant-check-item${already ? ' is-added' : ''}"><input type="checkbox" value="${esc(x.userID)}"${already ? ' disabled' : ''}><span>${esc(x.name)}（${esc(x.employeeId)}）${showDept && x.dept ? `<small> · ${esc(x.dept)}</small>` : ''}${already ? '<small> · 已在名單</small>' : ''}</span></label>`;
+          const isAdded = taken.has(x.empNo);
+          return `<label class="participant-check-item${isAdded ? ' is-added' : ''}"><input type="checkbox" value="${esc(x.empNo)}"${isAdded ? ' disabled' : ''}><span>${esc(x.name)}（${esc(x.empNo)}）${showDept && x.department ? `<small> · ${esc(x.department)}</small>` : ''}${isAdded ? '<small> · 已在名單</small>' : ''}</span></label>`;
         })
         .join('')
     : `<span class="hint">${emptyText}</span>`;
@@ -184,12 +143,12 @@ async function loadParticipantChecklist() {
   renderChecklist(await loadStaff(dept));
 }
 let searchTimer = null,
-  searchSeq = 0;
+  searchCount = 0;
 function onParticipantSearch() {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(async () => {
     const q = participantSearch.value.trim(),
-      seq = ++searchSeq;
+      seq = ++searchCount;
     if (!q) {
       if (deptCode(participantDept.value)) loadParticipantChecklist();
       else {
@@ -201,7 +160,7 @@ function onParticipantSearch() {
     participantDept.value = '';
     try {
       const rows = await apiJson(`api/users/search?q=${encodeURIComponent(q)}`);
-      if (seq !== searchSeq) return;
+      if (seq !== searchCount) return;
       renderChecklist(rows, { showDept: true, emptyText: '找不到符合的人員' });
     } catch (e) {
       notifyError(e.message);
@@ -210,10 +169,10 @@ function onParticipantSearch() {
 }
 function updateLocationControl() {
   const has = document.querySelector('input[name="hasLocation"]:checked')?.value === '1';
-  locationSelect.hidden = !has;
-  locationSelect.required = false;
+  roomSelect.hidden = !has;
+  roomSelect.required = false;
   if (!has) {
-    locationSelect.value = '';
+    roomSelect.value = '';
     customLocation.hidden = true;
     customLocation.required = false;
     customLocation.value = '';
@@ -222,8 +181,7 @@ function updateLocationControl() {
   }
 }
 function isCustomLocation() {
-  const t = locationSelect.selectedOptions?.[0]?.textContent?.trim() || '';
-  return locationSelect.value === 'custom' || t === '自行填寫';
+  return roomSelect.value === 'custom';
 }
 function updateCustomLocation() {
   const custom = isCustomLocation();
@@ -231,7 +189,6 @@ function updateCustomLocation() {
   customLocation.required = custom;
   if (!custom) customLocation.value = '';
 }
-const showCenterDialog = (message) => showDialog(message);
 function addOneHour(value) {
   if (!/^\d{2}:\d{2}$/.test(value)) return '';
   const [h, m] = value.split(':').map(Number);
@@ -240,26 +197,16 @@ function addOneHour(value) {
     String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0')
   );
 }
-const OPEN_NOTE = '允許非名單人員加入';
-function syncOpenNote() {
-  const lines = meetingNote.value.split(/\r?\n/).filter((x) => x.trim() !== OPEN_NOTE);
-  meetingNote.value = lines.join('\n').trim();
-}
 
 async function initialize() {
   try {
-    const [locations, depts] = await Promise.all([
-      apiJson('api/meeting-locations'),
-      cachedApi('api/departments'),
-    ]);
-    departments = depts || [];
-    locationSelect.innerHTML =
+    const [rooms, depts] = await Promise.all([apiJson('api/rooms'), cachedApi('api/departments')]);
+    departments = depts;
+    roomSelect.innerHTML =
       '<option value="">請選擇地點</option>' +
-      locations
-        .map((x) => `<option value="${x.locationID}">${esc(x.locationName)}</option>`)
-        .join('') +
+      rooms.map((x) => `<option value="${esc(x.roomId)}">${esc(x.roomName)}</option>`).join('') +
       '<option value="custom">自行填寫</option>';
-    locationSelect.onchange = updateCustomLocation;
+    roomSelect.onchange = updateCustomLocation;
     departmentOptions.innerHTML = departments
       .map((d) => `<option value="${esc(deptLabel(d))}"></option>`)
       .join('');
@@ -281,68 +228,55 @@ async function initialize() {
       ].map((x) => x.value);
       if (!checked.length) return notifyWarning('請至少勾選一位人員');
       let duplicate = false;
-      for (const id of checked) {
-        if (selected.has(id) || hostIds().includes(id)) {
+      for (const empNo of checked) {
+        if (selected.has(empNo) || hostEmpNos().includes(empNo)) {
           duplicate = true;
           continue;
         }
-        const person = checklistRows.get(id);
-        if (person) selected.set(id, person);
+        selected.set(empNo, checklistRows.get(empNo));
       }
       await renderSelected();
       renderChecklist([...checklistRows.values()], { showDept: !!participantSearch.value.trim() });
-      if (duplicate) showCenterDialog('部分人員已在本次會議名單中，系統未重複加入。');
+      if (duplicate) showDialog('部分人員已在本次會議名單中，系統未重複加入。');
     };
     meetingStart.addEventListener('change', () => {
-      if (!endTimeEdited || !meetingEnd.value) meetingEnd.value = addOneHour(meetingStart.value);
+      if (!isEndTimeEdited || !meetingEnd.value) meetingEnd.value = addOneHour(meetingStart.value);
     });
     meetingEnd.addEventListener('change', () => {
-      endTimeEdited = true;
+      isEndTimeEdited = true;
     });
 
-    if (editingId) {
-      const result = await apiJson(`api/meetings/${editingId}`);
+    if (editingNo) {
+      const result = await apiJson(`api/meetings/${encodeURIComponent(editingNo)}`);
       existing = result.meeting;
       if (existing.relation !== 'host') throw new Error('只有會議發起者可以修改會議');
-      form.elements.name.value = existing.name || '';
-      form.elements.subName.value = existing.subName || '';
+      form.elements.name.value = existing.name;
+      form.elements.subtitle.value = existing.subtitle;
       form.elements.date.value = existing.date;
       form.elements.start.value = existing.start;
       form.elements.end.value = existing.end;
-      meetingNote.value = existing.note || '';
-      syncOpenNote();
-      walkIn.checked = !!existing.allowWalkIn;
+      meetingNote.value = existing.note;
+      walkIn.checked = existing.walkIn;
       document.querySelector(
-        `input[name="hasLocation"][value="${existing.hasLocation ? '1' : '0'}"]`,
+        `input[name="hasLocation"][value="${existing.locationType ? '1' : '0'}"]`,
       ).checked = true;
       updateLocationControl();
-      if (existing.hasLocation) {
-        if (existing.locationID) {
-          locationSelect.value = String(existing.locationID);
-        } else if (existing.location && existing.location !== '無') {
-          locationSelect.value = 'custom';
-          updateCustomLocation();
-          customLocation.value = existing.location;
-        }
+      if (existing.locationType === 1) {
+        roomSelect.value = existing.roomId;
+      } else if (existing.locationType === 2) {
+        roomSelect.value = 'custom';
+        updateCustomLocation();
+        customLocation.value = existing.location;
       }
       await Promise.all([
-        setHost(0, existing.host1UserID),
-        setHost(1, existing.host2UserID),
-        setHost(2, existing.host3UserID),
+        setHost(0, existing.host1),
+        setHost(1, existing.host2),
+        setHost(2, existing.host3),
       ]);
-      const currentHosts = new Set(hostIds());
-      (result.participants || []).forEach((x) => {
-        if (
-          String(x.participantType || '').toLowerCase() === 'internal' &&
-          (x.source || 'Invited') === 'Invited' &&
-          x.userID &&
-          !currentHosts.has(x.userID)
-        )
-          selected.set(x.userID, {
-            ...x,
-            dept: (x.dept || x.department || x.organization || '').trim(),
-          });
-      });
+      const currentHosts = new Set(hostEmpNos());
+      result.participants
+        .filter((x) => x.source === 'invited' && !currentHosts.has(x.empNo))
+        .forEach((x) => selected.set(x.empNo, x));
       await renderSelected();
       // 依會議狀態鎖定欄位。後端也會檢查，這裡是讓使用者一開始就知道哪些不能改。
       const locks = [];
@@ -350,7 +284,7 @@ async function initialize() {
         meetingDate.disabled = true;
         locks.push('已有人簽到，會議日期不能修改');
       }
-      if (new Date(existing.endDateTime) < new Date()) {
+      if (new Date(existing.endTime) < new Date()) {
         [
           host1Dept,
           host1,
@@ -379,19 +313,14 @@ async function initialize() {
     } else {
       form.elements.date.value = localDateString();
       updateLocationControl();
-      const currentDepartment = (user.departmentId || user.dpid || '').trim();
-      if (currentDepartment) {
-        setDeptInput(hostControls[0][0], currentDepartment);
-        await fillHostPeople(hostControls[0][0], hostControls[0][1], false, currentId);
-        if (!hostControls[0][1].value) {
-          const opt = [...hostControls[0][1].options].find((x) => x.value === currentId);
-          if (opt) hostControls[0][1].value = currentId;
-        }
+      // 主持人 1 預設是自己
+      if (user.departmentId) {
+        setDeptInput(hostControls[0][0], user.departmentId);
+        await fillHostPeople(hostControls[0][0], hostControls[0][1], false, user.empNo);
       }
       await renderSelected();
     }
   } catch (e) {
-    console.error(e);
     notifyError(e.message);
   }
 }
@@ -403,12 +332,11 @@ if (typeof MaterialTimePicker === 'function') {
 
 form.onsubmit = async (event) => {
   event.preventDefault();
-  syncOpenNote();
   const has = document.querySelector('input[name="hasLocation"]:checked')?.value === '1';
   const useCustomLocation = isCustomLocation();
-  if (has && !useCustomLocation && !locationSelect.value) {
+  if (has && !useCustomLocation && !roomSelect.value) {
     notifyWarning('勾選有會議地點時，請選擇地點');
-    return locationSelect.focus();
+    return roomSelect.focus();
   }
   if (has && useCustomLocation && !customLocation.value.trim()) {
     notifyWarning('請輸入會議地點');
@@ -418,39 +346,40 @@ form.onsubmit = async (event) => {
     return notifyWarning('請選擇會議開始及結束時間');
   if (form.elements.end.value <= form.elements.start.value)
     return notifyWarning('會議結束時間必須晚於開始時間');
-  const hosts = hostIds();
+  const hosts = hostEmpNos();
   if (!host1.value) return notifyWarning('請選擇主持人 1');
   if (new Set(hosts).size !== hosts.length) return notifyWarning('主持人不可重複');
   const payload = {
     name: meetingName.value.trim(),
-    subName: meetingSubName.value.trim(),
+    subtitle: meetingSubtitle.value.trim(),
     date: meetingDate.value,
     start: meetingStart.value,
     end: meetingEnd.value,
-    hasLocation: has,
-    locationID: has && !useCustomLocation ? locationSelect.value : null,
-    customLocation: has && useCustomLocation ? customLocation.value.trim() : null,
-    host1UserID: host1.value,
-    host2UserID: host2.value || null,
-    host3UserID: host3.value || null,
+    locationType: !has ? 0 : useCustomLocation ? 2 : 1,
+    roomId: has && !useCustomLocation ? roomSelect.value : null,
+    location: has && useCustomLocation ? customLocation.value.trim() : null,
+    host1: host1.value,
+    host2: host2.value || null,
+    host3: host3.value || null,
     note: meetingNote.value.trim(),
-    participantUserIDs: [...selected.keys()],
-    allowWalkIn: walkIn.checked,
-    rowVersion: existing?.rowVersion || null,
+    participants: [...selected.keys()],
+    walkIn: walkIn.checked,
+    version: existing?.version || null,
   };
   submitButton.disabled = true;
   try {
-    const result = await apiJson(editingId ? `api/meetings/${editingId}` : 'api/meetings', {
-      method: editingId ? 'PUT' : 'POST',
-      body: JSON.stringify(payload),
-    });
+    const result = await apiJson(
+      editingNo ? `api/meetings/${encodeURIComponent(editingNo)}` : 'api/meetings',
+      {
+        method: editingNo ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
     sessionStorage.setItem(
       'meetingFlash',
-      editingId
-        ? '會議資料已更新'
-        : `會議已建立${result.meetingNo ? '，編號：' + result.meetingNo : ''}`,
+      editingNo ? '會議資料已更新' : `會議已建立，編號：${result.meetingNo}`,
     );
-    location.href = `meeting-detail.html?id=${encodeURIComponent(result.meetingID)}`;
+    location.href = `meeting-detail.html?no=${encodeURIComponent(result.meetingNo)}`;
   } catch (e) {
     notifyError(e.message);
     submitButton.disabled = false;

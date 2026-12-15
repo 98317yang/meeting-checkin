@@ -34,10 +34,10 @@
             <input id="meetingName" name="name" required placeholder="請輸入會議名稱" />
           </div>
           <div class="field full">
-            <label for="meetingSubName">會議次名稱</label>
+            <label for="meetingSubtitle">會議次名稱</label>
             <input
-              id="meetingSubName"
-              name="subName"
+              id="meetingSubtitle"
+              name="subtitle"
               placeholder="選填，例如：第 3 次會議、專案工作小組"
             />
           </div>
@@ -54,7 +54,7 @@
               <label class="choice-option"
                 ><input type="radio" name="hasLocation" value="1" /> 有</label
               >
-              <select name="location" id="location" hidden>
+              <select name="room" id="room" hidden>
                 <option value="">請選擇地點</option>
               </select>
               <input
@@ -139,7 +139,7 @@
           </div>
           <div class="field">
             <label for="host1">主持人 1</label
-            ><select id="host1" name="host1UserID" required>
+            ><select id="host1" name="host1" required>
               <option value="">請先選擇單位</option>
             </select>
           </div>
@@ -154,7 +154,7 @@
           </div>
           <div class="field">
             <label for="host2">主持人 2</label
-            ><select id="host2" name="host2UserID">
+            ><select id="host2" name="host2">
               <option value="">不指定</option>
             </select>
           </div>
@@ -169,7 +169,7 @@
           </div>
           <div class="field">
             <label for="host3">主持人 3</label
-            ><select id="host3" name="host3UserID">
+            ><select id="host3" name="host3">
               <option value="">不指定</option>
             </select>
           </div>
@@ -179,7 +179,7 @@
         <h2 class="section-title">參與人員</h2>
         <div class="field full open-meeting-option">
           <label class="choice-option open-meeting-checkbox">
-            <input id="allowWalkIn" type="checkbox" />
+            <input id="walkIn" type="checkbox" />
             開放非名單人員加入
           </label>
           <p class="section-help">
@@ -242,6 +242,6 @@
 
     <script src="js/app.js?v=20261215"></script>
     <script src="js/time-picker.js?v=20261215"></script>
-    <script src="js/create-meeting.js?v=20261215"></script>
+    <script src="js/meeting-form.js?v=20261215"></script>
   </body>
 </html>

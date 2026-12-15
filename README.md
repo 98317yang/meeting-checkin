@@ -25,14 +25,14 @@
 | 主選單 | 我的會議 |
 | ![會議資料](docs/screenshots/meeting-detail.png) | ![會議 QR Code](docs/screenshots/qr-code.png) |
 | 會議資料與出席狀況 | 會議 QR Code（外流時可重新產生，舊碼立即失效） |
-| ![簽到名單](docs/screenshots/attendance.png) | ![發起會議](docs/screenshots/create-meeting.png) |
+| ![簽到名單](docs/screenshots/attendance.png) | ![發起會議](docs/screenshots/meeting-form.png) |
 | 簽到名單與匯出 | 發起會議：跨單位搜尋參與人員 |
 
 **手機端（與會者，以 LINE 掃描 QR Code 進入）**
 
 | | | |
 |---|---|---|
-| ![本人簽到](docs/screenshots/mobile-checkin.png) | ![代簽](docs/screenshots/mobile-proxy.png) | ![訪客簽到](docs/screenshots/mobile-guest.png) |
+| ![本人簽到](docs/screenshots/mobile.png) | ![代簽](docs/screenshots/mobile-proxy.png) | ![訪客簽到](docs/screenshots/mobile-guest.png) |
 | 本人簽到、簽退 | 替同事代簽 | 開放加入的會議：訪客填寫資料後簽到 |
 
 ## 功能
@@ -58,8 +58,8 @@
 
 | 規則 | 說明 |
 |---|---|
-| 簽到時間 | 會議開始前 N 分鐘開放（`CheckIn:OpenMinutesBeforeStart`，預設 15），會議結束即停止簽到 |
-| 簽退時間 | 簽到後可簽退，至會議結束後 N 分鐘截止（`CheckIn:CloseMinutesAfterEnd`，預設 30） |
+| 簽到時間 | 會議開始前 N 分鐘開放（`SignIn:OpenMinutesBeforeStart`，預設 15），會議結束即停止簽到 |
+| 簽退時間 | 簽到後可簽退，至會議結束後 N 分鐘截止（`SignIn:CloseMinutesAfterEnd`，預設 30） |
 | 出席率 | 固定名單：名單內實到 ÷ 名單人數；開放加入：只統計實到人數，不計算出席率 |
 | 代簽 | 僅限固定名單會議，代簽人須為本次會議的院內參與者 |
 | 修改名單 | 已有簽到紀錄的人不能從名單移除，避免連帶刪除簽到資料 |
@@ -109,20 +109,20 @@ flowchart LR
 |---|---|---|
 | LineDB | `UserInfo`、`LoginAccount` | 員工資料、登入帳號（密碼加鹽雜湊） |
 | LineDB | `Login_Check` | 登入驗證 |
-| LineMeeting | `Meeting` | 會議資料、QR Token、參與方式 |
-| LineMeeting | `MeetingParticipant` | 參與名單（院內人員／訪客） |
-| LineMeeting | `MeetingAttendance` | 簽到、簽退、代簽紀錄 |
-| LineMeeting | `MeetingAttendanceLog` | 簽到紀錄修改歷程 |
-| LineMeeting | `RoomInfo` | 會議室 |
+| LineMeeting | `meeting` | 會議資料、QR Token、是否開放加入 |
+| LineMeeting | `participant` | 參與名單（受邀、現場加入、訪客） |
+| LineMeeting | `attendance` | 簽到、簽退、代簽 |
+| LineMeeting | `attendance_log` | 簽到紀錄修改歷程 |
+| LineMeeting | `room` | 會議室 |
 
 ```mermaid
 erDiagram
     UserInfo ||--o{ LoginAccount : "登入帳號"
-    UserInfo ||..o{ MeetingParticipant : "員工編號（跨資料庫）"
-    RoomInfo |o--o{ Meeting : "會議地點"
-    Meeting ||--o{ MeetingParticipant : "參與名單"
-    MeetingParticipant ||--o| MeetingAttendance : "簽到紀錄"
-    MeetingParticipant ||..o{ MeetingAttendanceLog : "修改歷程"
+    UserInfo ||..o{ participant : "員工編號（跨資料庫）"
+    room |o--o{ meeting : "會議地點"
+    meeting ||--o{ participant : "參與名單"
+    participant ||--o| attendance : "簽到紀錄"
+    participant ||..o{ attendance_log : "修改歷程"
 
     UserInfo {
         string SNTOPID PK "員工編號"
@@ -135,41 +135,43 @@ erDiagram
         string SNTOPID FK
         binary PasswordHash "加鹽雜湊"
     }
-    RoomInfo {
-        string RoomID PK
-        string RoomName
+    room {
+        string room_id PK
+        string room_name
     }
-    Meeting {
-        string MeetingNo PK "會議編號"
-        string RoomID FK
-        datetime StartTime
-        datetime EndTime
-        string QRCode UK
-        bit AllowWalkIn "是否開放加入"
-        rowversion RowVer "防止同時編輯互相覆蓋"
+    meeting {
+        string meeting_no PK "會議編號"
+        string room_id FK
+        datetime start_time
+        datetime end_time
+        string qr_token UK
+        bit walk_in "是否開放加入"
+        rowversion version "防止同時編輯互相覆蓋"
     }
-    MeetingParticipant {
-        int ParticipantID PK
-        string MeetingNo FK
-        tinyint ParticipantType "院內人員／訪客"
-        string EmployeeNo "院內人員"
-        string GuestKey "訪客"
-        string AbsenceReason "未出席原因"
+    participant {
+        int participant_id PK
+        string meeting_no FK
+        tinyint source "受邀／現場加入／訪客"
+        string emp_no "院內人員"
+        string guest_key "訪客"
+        string reason "未出席原因"
     }
-    MeetingAttendance {
-        int ParticipantID PK, FK
-        datetime SignInTime
-        datetime SignOutTime
-        string ProxyUser "代簽人"
+    attendance {
+        int participant_id PK, FK
+        datetime in_time
+        datetime out_time
+        string proxy_emp_no "代簽人"
     }
-    MeetingAttendanceLog {
-        bigint LogID PK
-        int ParticipantID
-        char Action "新增／修改／刪除"
-        string ModifyUser "操作者"
-        string Source "簽到單／手機／代簽"
+    attendance_log {
+        bigint log_id PK
+        int participant_id
+        char action "新增／修改／刪除"
+        string via "簽到單／手機／代簽"
+        string create_user "操作者"
     }
 ```
+
+LineDB 是模擬醫院既有的員工資料庫，沿用原本的欄位名稱；LineMeeting 是這個系統自己的資料庫。
 
 實線為外鍵；虛線為跨資料庫（員工資料在 LineDB）或沒有設外鍵的關聯。
 
@@ -225,13 +227,13 @@ RUN_INTEGRATION_TESTS=1 dotnet test tests/MeetingCheckin.IntegrationTests
 示範資料包含 20 個單位、120 位員工、10 間會議室，以及進行中、已結束（固定名單與開放加入各一）、即將舉行的會議，人名皆為虛構。
 
 **測試手機簽到（開發測試模式）**：在 Development 環境下，可直接開啟
-`http://localhost:5080/mobile-checkin.html?source=dev&token=<會議 QR Token>&testEmployeeId=10001`
+`http://localhost:5080/mobile.html?source=dev&token=<會議 QR Token>&testEmpNo=10001`
 （以員工身分）或改用 `&testGuest=1`（以訪客身分）。QR Token 可用下列指令查詢：
 
 ```bash
 docker exec meeting-checkin-db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U meeting_app \
   -P "$(grep '^APP_DB_PASSWORD=' .env | cut -d= -f2)" -d LineMeeting \
-  -Q "SELECT MeetingNo, MeetingName, QRCode FROM dbo.Meeting"
+  -Q "SELECT meeting_no, name, qr_token FROM dbo.meeting"
 ```
 
 **串接 LINE**：在 LINE Developers 建立 LINE Login channel 與 LIFF app，將 LIFF ID 與 Channel ID 設定為 `LineLiff:LiffId`、`LineLiff:ChannelId`；本機開發可用 ngrok 等工具提供 HTTPS 網址，設定為 `PublicBaseUrl` 並填入 LIFF 的 Endpoint URL。未設定 LIFF 時，QR Code 會直接指向本機的手機簽到入口。
@@ -274,6 +276,17 @@ docker exec meeting-checkin-db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U 
     ├── css/                   #   app.css（系統頁面）、login.css（登入頁）
     └── assets/                #   標誌圖檔
 ```
+
+## 命名規則
+
+| 地方 | 寫法 | 例子 |
+|---|---|---|
+| 資料表、欄位 | 小寫加底線 | `meeting_no`、`in_time` |
+| C# | 類別、方法 PascalCase，區域變數 camelCase，私有欄位加 `_` | `SaveMeeting`、`meetingNo`、`_failures` |
+| API（JSON） | camelCase，和資料庫用同一個詞 | `meetingNo`、`empNo`、`walkIn` |
+| 前端檔名 | 小寫加 `-` | `meeting-form.html`、`today.js` |
+
+同一個東西全專案用同一個詞：員工編號是 `emp_no`／`empNo`，簽到、簽退是 `in`／`out`，QR Code 的代碼是 `qr_token`／`qrToken`。布林值用 `is`、`has`、`can` 開頭（`isGuest`、`hasAttendance`、`canDelete`），資料庫的布林欄位直接用狀態命名（`deleted`、`walk_in`）。
 
 ## 公開版本的延伸
 

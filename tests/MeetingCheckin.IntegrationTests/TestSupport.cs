@@ -37,9 +37,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
     // 正式流程中，手機憑證是 LINE 驗證身分後由系統簽發；測試環境無法登入 LINE，
     // 因此直接用系統自己的簽發函式產生，之後的簽到、檢查、寫入流程都和正式環境相同。
-    public string IssueMobileSession(string employeeNo, string meetingNo, string meetingToken, DateTime meetingEnd) =>
-        MobileSession.CreateMobileSession(
-            Services.GetRequiredService<IDataProtectionProvider>(), 1, employeeNo, meetingNo, meetingToken, meetingEnd);
+    public string CreateMobileSession(string empNo, string meetingNo, string qrToken, DateTime meetingEnd) =>
+        MobileSession.Create(
+            Services.GetRequiredService<IDataProtectionProvider>(), false, empNo, meetingNo, qrToken, meetingEnd);
 
     public string LineMeetingConnectionString =>
         Services.GetRequiredService<IConfiguration>().GetConnectionString("LineMeetingDb")!;
@@ -55,7 +55,7 @@ public static class Demo
     public const string Host = "DEMO01";          // 王小明 10001
     public const string Nurse = "DEMO02";         // 林雅婷 20001
     public const string Doctor = "DEMO03";        // 陳志豪 30001
-    public const string DoctorEmployeeNo = "30001";
+    public const string DoctorEmpNo = "30001";
 }
 
 public static class Api
@@ -79,21 +79,21 @@ public static class Api
         var response = await client.PostAsJsonAsync("/api/meetings", new
         {
             name,
-            subName = "",
+            subtitle = "",
             date = now.ToString("yyyy-MM-dd"),
             start = start.ToString("HH:mm"),
             end = end.ToString("HH:mm"),
-            hasLocation = false,
-            host1UserID = "10001",
+            locationType = 0,
+            host1 = "10001",
             note = "",
-            participantUserIDs = participants,
-            allowWalkIn = walkIn,
+            participants,
+            walkIn,
         });
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(response.StatusCode == HttpStatusCode.OK, body.ToString());
-        var meetingNo = body.GetProperty("meetingID").GetString()!;
+        var meetingNo = body.GetProperty("meetingNo").GetString()!;
         var detail = await GetMeetingAsync(client, meetingNo);
-        return (meetingNo, detail.GetProperty("qrCode").GetString()!, new DateTime(end.Year, end.Month, end.Day, end.Hour, end.Minute, 0));
+        return (meetingNo, detail.GetProperty("qrToken").GetString()!, new DateTime(end.Year, end.Month, end.Day, end.Hour, end.Minute, 0));
     }
 
     public static async Task<JsonElement> GetMeetingAsync(HttpClient client, string meetingNo)

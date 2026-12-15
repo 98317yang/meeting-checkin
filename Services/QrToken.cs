@@ -20,11 +20,11 @@ internal static class QrToken
             var token = NewToken(meetingNo);
             const string sql = """
                 SELECT COUNT(*)
-                FROM dbo.Meeting WITH (UPDLOCK, HOLDLOCK)
-                WHERE QRCode = @Token;
+                FROM dbo.meeting WITH (UPDLOCK, HOLDLOCK)
+                WHERE qr_token = @QrToken;
                 """;
             await using var command = new SqlCommand(sql, connection, transaction);
-            command.Parameters.Add("@Token", SqlDbType.VarChar, 100).Value = token;
+            command.Parameters.Add("@QrToken", SqlDbType.VarChar, 100).Value = token;
             if (Convert.ToInt32(await command.ExecuteScalarAsync()) == 0)
                 return token;
         }

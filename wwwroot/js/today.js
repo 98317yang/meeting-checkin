@@ -9,7 +9,7 @@ function meetingSection(title, items, emptyText) {
     const data = await apiJson('api/meetings?' + q);
     const groups = { open: [], pending: [], closed: [] };
     data
-      .sort((a, b) => String(a.start).localeCompare(String(b.start)))
+      .sort((a, b) => a.startTime.localeCompare(b.startTime))
       .forEach((m) => groups[getAccess(m)].push(m));
     list.innerHTML = data.length
       ? [
@@ -20,7 +20,7 @@ function meetingSection(title, items, emptyText) {
           .filter(([, items]) => items.length)
           .map(([t, items]) => meetingSection(t, items, ''))
           .join('')
-      : `<div class="panel empty-state"><p>今天沒有您主持的會議。</p><a class="btn btn-primary" href="create-meeting.html">發起會議</a></div>`;
+      : `<div class="panel empty-state"><p>今天沒有您主持的會議。</p><a class="btn btn-primary" href="meeting-form.html">發起會議</a></div>`;
   } catch (e) {
     list.innerHTML = `<div class="panel">${esc(e.message)}</div>`;
   }

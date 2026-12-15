@@ -16,11 +16,11 @@ internal static class RequestHelper
         return $"{baseUrl.TrimEnd('/')}/liff-entry.html?type=meeting&token={encodedToken}";
     }
 
-    internal const string EmployeeNoClaim = "EmployeeNo";
+    internal const string EmpNoClaim = "emp_no";
 
     // 目前登入者的員工編號（來自登入 cookie）。
-    internal static string GetUserId(ClaimsPrincipal principal) =>
-        principal.FindFirstValue(EmployeeNoClaim)?.Trim() ?? "";
+    internal static string GetEmpNo(ClaimsPrincipal principal) =>
+        principal.FindFirstValue(EmpNoClaim)?.Trim() ?? "";
 
     // 本機直接連線：來源是本機，且沒有經過反向代理（ngrok 會加上 X-Forwarded-For，並保留原本的 Host）。
     internal static bool IsLocalRequest(HttpContext context)
@@ -89,11 +89,11 @@ internal static class RequestHelper
     private static readonly HashSet<string> PublicFiles = new(StringComparer.OrdinalIgnoreCase)
     {
         "/liff-entry.html",
-        "/mobile-checkin.html",
+        "/mobile.html",
         "/css/app.css",
         "/js/app.js",
         "/js/liff-entry.js",
-        "/js/mobile-checkin.js",
+        "/js/mobile.js",
     };
 
     internal static bool IsPublicPath(PathString path)

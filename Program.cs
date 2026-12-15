@@ -40,10 +40,10 @@ builder.Services.AddAuthorization(options =>
     options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 var app = builder.Build();
 
-// 開始前幾分鐘開放簽到（CheckIn:OpenMinutesBeforeStart，0 表示開始時間才開放）。
-SignInRule.OpenMinutesBeforeStart = Math.Clamp(app.Configuration.GetValue("CheckIn:OpenMinutesBeforeStart", 0), 0, 240);
-// 會議結束後幾分鐘內仍可掃碼進入與簽退（CheckIn:CloseMinutesAfterEnd，預設 30）。結束後不能再簽到。
-SignInRule.CloseMinutesAfterEnd = Math.Clamp(app.Configuration.GetValue("CheckIn:CloseMinutesAfterEnd", 30), 0, 240);
+// 開始前幾分鐘開放簽到（SignIn:OpenMinutesBeforeStart，0 表示開始時間才開放）。
+SignInRule.OpenMinutesBeforeStart = Math.Clamp(app.Configuration.GetValue("SignIn:OpenMinutesBeforeStart", 0), 0, 240);
+// 會議結束後幾分鐘內仍可掃碼進入與簽退（SignIn:CloseMinutesAfterEnd，預設 30）。結束後不能再簽到。
+SignInRule.CloseMinutesAfterEnd = Math.Clamp(app.Configuration.GetValue("SignIn:CloseMinutesAfterEnd", 30), 0, 240);
 
 app.UseResponseCompression();
 
@@ -126,7 +126,7 @@ app.UseStaticFiles(new StaticFileOptions
     OnPrepareResponse = context =>
     {
         // LIFF/LINE 內建瀏覽器容易快取 HTML。HTML 一律要求重新驗證，
-        // 避免已部署新版但手機仍載入舊 mobile-checkin.html / liff-entry.html。
+        // 避免已部署新版但手機仍載入舊 mobile.html / liff-entry.html。
         if (context.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
         {
             context.Context.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate, max-age=0";

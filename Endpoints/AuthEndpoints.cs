@@ -45,7 +45,7 @@ internal static class AuthEndpoints
                 {
                     Direction = ParameterDirection.Output
                 };
-                var operatorIdParameter = new SqlParameter("@opid", SqlDbType.NVarChar, 50)
+                var opidParameter = new SqlParameter("@opid", SqlDbType.NVarChar, 50)
                 {
                     Direction = ParameterDirection.Output
                 };
@@ -55,7 +55,7 @@ internal static class AuthEndpoints
                     nameParameter,
                     departmentParameter,
                     idnoParameter,
-                    operatorIdParameter
+                    opidParameter
                 ]);
 
                 await connection.OpenAsync();
@@ -64,10 +64,10 @@ internal static class AuthEndpoints
                 var loginMessage = Db.Output(messageParameter);
                 var name = Db.Output(nameParameter);
                 var departmentId = Db.Output(departmentParameter);
-                var employeeId = Db.Output(operatorIdParameter);
+                var empNo = Db.Output(opidParameter);
 
                 // Login_Check 回傳 True 開頭代表成功
-                if (!loginMessage.StartsWith("True", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(employeeId))
+                if (!loginMessage.StartsWith("True", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(empNo))
                 {
                     LoginThrottle.RecordFailure(account);
                     return Results.Json(new { success = false, message = "帳號或密碼輸入錯誤。" }, statusCode: 401);
@@ -77,9 +77,9 @@ internal static class AuthEndpoints
                 // 科別名稱、職稱
                 var department = "";
                 var title = "";
-                await using (var userCommand = new SqlCommand("SELECT DPCNM, DUTNM FROM dbo.UserInfo WHERE SNTOPID = @EmployeeNo", connection))
+                await using (var userCommand = new SqlCommand("SELECT DPCNM, DUTNM FROM dbo.UserInfo WHERE SNTOPID = @EmpNo", connection))
                 {
-                    userCommand.Parameters.Add("@EmployeeNo", SqlDbType.VarChar, 20).Value = employeeId;
+                    userCommand.Parameters.Add("@EmpNo", SqlDbType.VarChar, 20).Value = empNo;
                     await using var reader = await userCommand.ExecuteReaderAsync();
                     if (await reader.ReadAsync())
                     {
@@ -90,7 +90,7 @@ internal static class AuthEndpoints
 
                 // 登入 cookie，之後的 API 從這裡拿員工編號
                 var identity = new ClaimsIdentity(
-                    [new Claim(RequestHelper.EmployeeNoClaim, employeeId), new Claim(ClaimTypes.Name, name ?? "")],
+                    [new Claim(RequestHelper.EmpNoClaim, empNo), new Claim(ClaimTypes.Name, name ?? "")],
                     CookieAuthenticationDefaults.AuthenticationScheme);
                 await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
 
@@ -98,21 +98,7 @@ internal static class AuthEndpoints
                 {
                     success = true,
                     message = "登入成功",
-                    user = new
-                    {
-                        account,
-                        name,
-                        employeeId,
-                        sntopid = employeeId,
-                        department = department,
-                        departmentId = departmentId,
-                        dpid = departmentId,
-                        dpcnm = department,
-                        title,
-                        dutnm = title,
-                        operatorId = employeeId,
-                        userID = employeeId
-                    }
+                    user = new { account, empNo, name, departmentId, department, title }
                 });
             }
             catch (Exception ex)
@@ -134,7 +120,7 @@ internal static class AuthEndpoints
         }).AllowAnonymous();
 
         app.MapGet("/api/auth/me", (ClaimsPrincipal principal) =>
-            Results.Ok(new { success = true, employeeNo = RequestHelper.GetUserId(principal), name = principal.Identity?.Name ?? "" }));
+            Results.Ok(new { success = true, empNo = RequestHelper.GetEmpNo(principal), name = principal.Identity?.Name ?? "" }));
     }
 
 }

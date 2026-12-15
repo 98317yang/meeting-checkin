@@ -9,7 +9,7 @@ const setStatus = (text) => {
 };
 
 function showError(message, code = '') {
-  const title = String(code || '').trim() === 'NOT_INVITED' ? '無法參與會議' : '無法開啟會議';
+  const title = code === 'NOT_INVITED' ? '無法參與會議' : '無法開啟會議';
   content.innerHTML = `<section class="mobile-error"><h1>${escText(title)}</h1><p>${escText(message)}</p><button id="closeEntry" class="btn btn-primary" type="button">關閉</button></section>`;
   document.getElementById('closeEntry').onclick = () => {
     if (window.liff && liff.isInClient()) liff.closeWindow();
@@ -34,24 +34,20 @@ async function readJson(response) {
 }
 
 function enterMeeting(result, token) {
-  if (!result.mobileSession) throw new Error('無法建立會議登入狀態，請重新掃描 QR Code。');
-  sessionStorage.removeItem('meetingLoginUser');
-  sessionStorage.removeItem('meetingLiffMeeting');
-  sessionStorage.removeItem('meetingMobileSession');
-  sessionStorage.setItem('meetingLoginUser', JSON.stringify(result.user));
   sessionStorage.setItem(
-    'meetingLiffMeeting',
-    JSON.stringify({ ...result.meeting, meetingToken: token }),
+    'meetingLoginUser',
+    JSON.stringify({ ...result.user, requiresProfile: result.requiresProfile }),
   );
+  sessionStorage.setItem('meetingLiffMeeting', JSON.stringify(result.meeting));
   sessionStorage.setItem('meetingMobileSession', result.mobileSession);
-  location.replace(`mobile-checkin.html?token=${encodeURIComponent(token)}&source=liff`);
+  location.replace(`mobile.html?token=${encodeURIComponent(token)}&source=liff`);
 }
 
 function authorize(token, idToken) {
   return fetch('api/liff/meeting/authorize', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: 'meeting', meetingToken: token, idToken }),
+    body: JSON.stringify({ type: 'meeting', qrToken: token, idToken }),
   }).then(readJson);
 }
 

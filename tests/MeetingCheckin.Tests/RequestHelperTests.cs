@@ -33,11 +33,11 @@ public class RequestHelperTests
         Assert.False(RequestHelper.IsLocalRequest(Request("192.168.1.20", "localhost:5080")));
 
     [Fact]
-    public void EmployeeNo_ComesFromLoginCookieClaim()
+    public void EmpNo_ComesFromLoginCookieClaim()
     {
         var principal = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
-            [new System.Security.Claims.Claim(RequestHelper.EmployeeNoClaim, " 10001 ")], "Test"));
-        Assert.Equal("10001", RequestHelper.GetUserId(principal));
+            [new System.Security.Claims.Claim(RequestHelper.EmpNoClaim, " 10001 ")], "Test"));
+        Assert.Equal("10001", RequestHelper.GetEmpNo(principal));
     }
 }
 
@@ -45,10 +45,10 @@ public class RequestHelperTests
 public class ExternalAccessTests
 {
     [Theory]
-    [InlineData("/mobile-checkin.html")]
+    [InlineData("/mobile.html")]
     [InlineData("/liff-entry.html")]
     [InlineData("/js/app.js")]
-    [InlineData("/js/mobile-checkin.js")]
+    [InlineData("/js/mobile.js")]
     [InlineData("/js/liff-entry.js")]
     [InlineData("/css/app.css")]
     [InlineData("/assets/logo.svg")]
@@ -61,7 +61,7 @@ public class ExternalAccessTests
     [InlineData("/dashboard.html")]
     [InlineData("/attendance.html")]
     [InlineData("/js/attendance.js")]
-    [InlineData("/js/create-meeting.js")]
+    [InlineData("/js/meeting-form.js")]
     [InlineData("/api/meetings")]
     [InlineData("/api/meetings/2026110001/attendance")]
     public void DesktopPagesAndApis_AreNotReachableFromOutside(string path) =>

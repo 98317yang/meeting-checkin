@@ -6,22 +6,22 @@ internal static class QrEndpoints
     {
         app.MapGet("/api/qr-code/{token}", async (string token, ClaimsPrincipal principal, HttpRequest request, IConfiguration configuration) =>
         {
-            var userId = RequestHelper.GetUserId(principal);
+            var user = RequestHelper.GetEmpNo(principal);
             if (string.IsNullOrWhiteSpace(token)) return Results.BadRequest("缺少 QR Token。");
-            if (string.IsNullOrWhiteSpace(userId)) return Results.Unauthorized();
+            if (string.IsNullOrWhiteSpace(user)) return Results.Unauthorized();
 
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
             const string permissionSql = """
                 SELECT COUNT(1)
-                FROM dbo.Meeting
-                WHERE QRCode = @Token
-                  AND ISNULL(IsDeleted, 0) = 0
-                  AND (@User = CreateUser OR @User IN (Host1, Host2, Host3));
+                FROM dbo.meeting
+                WHERE qr_token = @QrToken
+                  AND deleted = 0
+                  AND (@User = create_user OR @User IN (host1, host2, host3));
                 """;
             await using var check = new SqlCommand(permissionSql, connection);
-            check.Parameters.Add("@Token", SqlDbType.VarChar, 100).Value = token.Trim();
-            check.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = userId.Trim();
+            check.Parameters.Add("@QrToken", SqlDbType.VarChar, 100).Value = token.Trim();
+            check.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = user.Trim();
             if (Convert.ToInt32(await check.ExecuteScalarAsync()) == 0)
                 return Results.Json(new { success = false, message = "您沒有權限查看此會議 QR Code。" }, statusCode: 403);
 
@@ -34,25 +34,25 @@ internal static class QrEndpoints
         });
 
         // 重新產生 QR Code：QR Code 被拍照外流時，主持人可以讓舊碼立即失效。
-        // 已用舊碼取得的手機憑證也會一起失效（CheckMobileSessionAsync 會比對目前的 token），
+        // 已用舊碼取得的手機憑證也會一起失效（MobileSession.CheckAsync 會比對目前的 QR Token），
         // 現場的人重新掃描新的 QR Code 即可；已完成的簽到紀錄不受影響。
         app.MapPost("/api/meetings/{meetingNo}/qr-code/regenerate", async (string meetingNo, ClaimsPrincipal principal, IConfiguration configuration) =>
         {
-            var userId = RequestHelper.GetUserId(principal);
+            var user = RequestHelper.GetEmpNo(principal);
             await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
             await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable);
 
             await using (var check = new SqlCommand("""
-                SELECT EndTime
-                FROM dbo.Meeting WITH (UPDLOCK, HOLDLOCK)
-                WHERE MeetingNo = @MeetingNo
-                  AND IsDeleted = 0
-                  AND @User IN (CreateUser, Host1, Host2, Host3);
+                SELECT end_time
+                FROM dbo.meeting WITH (UPDLOCK, HOLDLOCK)
+                WHERE meeting_no = @MeetingNo
+                  AND deleted = 0
+                  AND @User IN (create_user, host1, host2, host3);
                 """, connection, tx))
             {
                 check.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo.Trim();
-                check.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = userId;
+                check.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = user;
                 var end = await check.ExecuteScalarAsync();
                 if (end is null or DBNull)
                     return Results.Json(new { success = false, message = "找不到會議，或您沒有權限。" }, statusCode: 403);
@@ -62,18 +62,18 @@ internal static class QrEndpoints
 
             var token = await QrToken.NewUniqueTokenAsync(connection, tx, meetingNo.Trim());
             await using (var update = new SqlCommand("""
-                UPDATE dbo.Meeting
-                SET QRCode = @Token, UpdateUser = @User, UpdateTime = GETDATE()
-                WHERE MeetingNo = @MeetingNo;
+                UPDATE dbo.meeting
+                SET qr_token = @QrToken, update_user = @User, update_time = GETDATE()
+                WHERE meeting_no = @MeetingNo;
                 """, connection, tx))
             {
-                update.Parameters.Add("@Token", SqlDbType.VarChar, 100).Value = token;
-                update.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = userId;
+                update.Parameters.Add("@QrToken", SqlDbType.VarChar, 100).Value = token;
+                update.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = user;
                 update.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo.Trim();
                 await update.ExecuteNonQueryAsync();
             }
             await tx.CommitAsync();
-            return Results.Ok(new { success = true, qrCode = token });
+            return Results.Ok(new { success = true, qrToken = token });
         });
 
         app.MapGet("/api/qr-target/{token}", (string token, HttpRequest request, IConfiguration configuration) =>
