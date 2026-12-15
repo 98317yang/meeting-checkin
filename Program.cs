@@ -51,7 +51,7 @@ app.UseResponseCompression();
 // 經過 ngrok 等反向代理轉發的請求，連線來源同樣是本機，因此不能只看 IP，要另外檢查轉發標頭與 Host。
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.StartsWithSegments("/api/dev") && !IsLocalRequest(context))
+    if (context.Request.Path.StartsWithSegments("/api/dev") && !RequestHelper.IsLocalRequest(context))
     {
         context.Response.StatusCode = StatusCodes.Status404NotFound;
         return;
@@ -64,15 +64,13 @@ app.Use(async (context, next) =>
     var path = context.Request.Path;
 
     // LINE / LIFF 行動流程在外網可使用。
-    if (IsPublicPath(path))
+    if (RequestHelper.IsPublicPath(path))
     {
         await next();
         return;
     }
 
-    var device = await CheckHospitalPcAsync(context, app.Environment);
-
-    if (device.IsHospitalComputer)
+    if (await RequestHelper.IsHospitalPcAsync(context, app.Environment))
     {
         await next();
         return;

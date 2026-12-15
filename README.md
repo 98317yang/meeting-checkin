@@ -9,11 +9,11 @@
 > **English summary** — A check-in system that replaces paper sign-in sheets for hospital meetings, which I built independently during my IT internship at a hospital (July–August 2026), from requirements gathering to the user manual. It is published here as a de-identified version with the hospital's approval.
 > Hosts create meetings and project a QR Code from the desktop interface; attendees scan it with LINE (no app to install) to sign in and out, sign in on behalf of colleagues, or register as guests at open meetings, and hosts export the attendance sheet to Excel or PDF.
 > Built with ASP.NET Core 8 Minimal API, SQL Server and vanilla JavaScript, with LINE LIFF for mobile identity.
-> Serializable transactions and rowversion checks keep concurrent edits safe, a trigger-based audit trail records every attendance change, and xUnit unit and integration tests (the latter running the whole app against SQL Server) run in GitHub Actions.
+> Serializable transactions and rowversion checks keep concurrent edits safe, every attendance change is recorded in a history table, and xUnit unit and integration tests (the latter running the whole app against SQL Server) run in GitHub Actions.
 
 **技術重點**
 - ASP.NET Core 8 Minimal API、SQL Server、原生 JavaScript，手機端以 LINE LIFF 驗證身分
-- 交易與並行控制：Serializable 交易產生編號、rowversion 防止同時編輯互相覆蓋，簽到紀錄由觸發程序保留修改歷程
+- 交易與並行控制：Serializable 交易產生編號、rowversion 防止同時編輯互相覆蓋，簽到紀錄保留修改歷程
 - 安全性：HttpOnly Cookie 驗證、最小權限資料庫帳號、參數化查詢、登入失敗鎖定
 - 測試：業務規則有單元測試；整合測試啟動整個系統、連接真的 SQL Server，驗證登入、建立會議、手機簽到、權限與修改歷程等完整流程；全部由 GitHub Actions 自動執行
 
@@ -44,7 +44,7 @@
 - 兩種參與方式：**固定名單**（只有名單內人員可簽到、可代簽、計算出席率）或**開放加入**（名單外人員與訪客也可簽到）
 - 會議 QR Code：可事先列印或現場投影，會議結束後自動停用；外流時可重新產生，舊碼立即失效
 - 簽到名單：補登／修改簽到簽退時間、出席狀況、代理人與未出席原因
-- 匯出 Excel（前端自行產生 .xlsx，不依賴套件）、列印或另存 PDF
+- 匯出 Excel（ClosedXML）、列印或另存 PDF
 - 我的會議：列出自己發起或主持的會議（進行中與即將舉行在前），依關鍵字與日期查詢
 
 **手機端（與會者）**
@@ -99,7 +99,7 @@ flowchart LR
 | 後端 | C#、ASP.NET Core 8 Minimal API、ADO.NET（Microsoft.Data.SqlClient）、預存程序 |
 | 資料庫 | SQL Server 2022（兩個資料庫，含跨資料庫查詢） |
 | 前端 | 原生 HTML／CSS／JavaScript，無框架 |
-| 外部整合 | LINE LIFF（手機簽到身分）、QRCoder |
+| 外部整合 | LINE LIFF（手機簽到身分）、QRCoder、ClosedXML |
 | 測試與 CI | xUnit 單元測試；整合測試以 WebApplicationFactory 啟動整個系統並連接 SQL Server；GitHub Actions 自動建置、執行建表腳本與全部測試 |
 | 開發環境 | Docker Compose（SQL Server 與初始化腳本）、.NET user-secrets |
 
@@ -108,11 +108,11 @@ flowchart LR
 | 資料庫 | 資料表／程序 | 用途 |
 |---|---|---|
 | LineDB | `UserInfo`、`LoginAccount` | 員工資料、登入帳號（密碼加鹽雜湊） |
-| LineDB | `Login_Check`、`GetEmployee` | 登入驗證、部門與人員查詢 |
+| LineDB | `Login_Check` | 登入驗證 |
 | LineMeeting | `Meeting` | 會議資料、QR Token、參與方式 |
 | LineMeeting | `MeetingParticipant` | 參與名單（院內人員／訪客） |
 | LineMeeting | `MeetingAttendance` | 簽到、簽退、代簽紀錄 |
-| LineMeeting | `MeetingAttendanceLog` | 簽到紀錄修改歷程（由觸發程序寫入，程式帳號不能改） |
+| LineMeeting | `MeetingAttendanceLog` | 簽到紀錄修改歷程 |
 | LineMeeting | `RoomInfo` | 會議室 |
 
 ```mermaid
@@ -122,7 +122,7 @@ erDiagram
     RoomInfo |o--o{ Meeting : "會議地點"
     Meeting ||--o{ MeetingParticipant : "參與名單"
     MeetingParticipant ||--o| MeetingAttendance : "簽到紀錄"
-    MeetingParticipant ||..o{ MeetingAttendanceLog : "修改歷程（觸發程序寫入）"
+    MeetingParticipant ||..o{ MeetingAttendanceLog : "修改歷程"
 
     UserInfo {
         string SNTOPID PK "員工編號"
@@ -171,11 +171,11 @@ erDiagram
     }
 ```
 
-實線為外鍵；虛線為跨資料庫（員工資料在 LineDB）或由觸發程序維護的關聯。
+實線為外鍵；虛線為跨資料庫（員工資料在 LineDB）或沒有設外鍵的關聯。
 
 **安全性設計**
 - 所有 SQL 皆使用參數化查詢，防止 SQL Injection
-- 簽到紀錄的新增、修改、刪除都由觸發程序寫入修改歷程，記錄操作者與來源（簽到單／手機／代簽）；應用程式帳號對歷程表沒有寫入權限
+- 簽到紀錄的新增、修改、刪除都會寫入修改歷程，記錄操作者與來源（簽到單／手機／代簽）
 - 應用程式以最小權限帳號 `meeting_app` 連線，無法直接讀取密碼雜湊
 - 連線字串、LIFF ID 等設定不進版控，使用環境變數或 user-secrets
 - 手機端身分以伺服器簽發的加密 Session 保存，每次操作都比對會議目前的 QR Token 與時間
@@ -185,7 +185,6 @@ erDiagram
 
 **多人同時使用**
 - 會議編號、QR Token 在 Serializable 交易中產生並檢查唯一性；同一場會議的簽到依序處理，避免同一人重複簽到
-- 交易遇到資料庫死結時自動重試（最多 3 次），使用者不會看到錯誤
 
 ## 在本機執行
 
@@ -255,10 +254,11 @@ docker exec meeting-checkin-db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U 
 │   ├── LoginThrottle.cs       #   登入失敗次數限制
 │   ├── QrToken.cs             #   QR Token、訪客代號
 │   ├── ParticipantHelper.cs   #   名單列識別值、時間解析
-│   └── MobileSession.cs       #   手機簽到憑證的簽發與檢查
-├── Data/Db.cs                 # 資料庫連線、稽核紀錄、死結重試
+│   ├── MobileSession.cs       #   手機簽到憑證的簽發與檢查
+│   └── AttendanceExcel.cs     #   簽到單 Excel
+├── Data/Db.cs                 # 資料庫連線、修改歷程
 ├── Helpers/                   # 台北時間、請求來源判斷
-├── Models/Requests.cs         # API 請求格式
+├── Models/                    # API 請求格式、簽到單資料
 ├── tests/
 │   ├── MeetingCheckin.Tests             # 單元測試（業務規則）
 │   └── MeetingCheckin.IntegrationTests  # 整合測試（整個系統＋SQL Server）
@@ -266,7 +266,7 @@ docker exec meeting-checkin-db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U 
 ├── .prettierrc                # 前端程式碼格式設定
 ├── docker-compose.yml         # SQL Server + 初始化
 ├── db/
-│   ├── 01-schema.sql          # 資料庫、資料表、觸發程序、最小權限帳號
+│   ├── 01-schema.sql          # 資料庫、資料表、預存程序、應用程式帳號
 │   └── 02-seed.sql            # 示範資料（可重複執行）
 └── wwwroot/                   # 前端（原生 HTML / CSS / JavaScript）
     ├── *.html                 #   登入、主選單、會議、QR Code、簽到名單、手機簽到等頁面

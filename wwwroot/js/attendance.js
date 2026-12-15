@@ -49,7 +49,7 @@ async function getUsers(departmentId) {
   if (!usersByDepartment.has(departmentId))
     usersByDepartment.set(
       departmentId,
-      cachedApi(`api/users?departmentId=${encodeURIComponent(departmentId)}`, {}, 300000),
+      cachedApi(`api/users?departmentId=${encodeURIComponent(departmentId)}`),
     );
   return await usersByDepartment.get(departmentId);
 }
@@ -258,7 +258,7 @@ async function load({ silent = false } = {}) {
   try {
     const [result, depts] = await Promise.all([
       apiJson(`api/meetings/${encodeURIComponent(meetingId)}/attendance`),
-      departments.length ? Promise.resolve(departments) : cachedApi('api/departments', {}, 300000),
+      departments.length ? Promise.resolve(departments) : cachedApi('api/departments'),
     ]);
     if (!result || typeof result !== 'object' || !result.meeting) {
       throw new Error(
@@ -326,7 +326,13 @@ save.addEventListener('click', async () => {
     save.disabled = false;
   }
 });
-excel.addEventListener('click', () => meeting && downloadExcel(rows, meeting));
+excel.addEventListener('click', () => {
+  if (dirty) {
+    notifyWarning('請先儲存簽到名單再下載 Excel');
+    return;
+  }
+  location.href = `api/meetings/${encodeURIComponent(meetingId)}/attendance/excel`;
+});
 pdf.addEventListener('click', () => window.print());
 window.addEventListener('beforeunload', (e) => {
   if (dirty) {

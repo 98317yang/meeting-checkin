@@ -186,7 +186,7 @@ GO
 --   4) yesterday, finished, open -> one invited employee, one walk-in employee and one guest
 IF NOT EXISTS (SELECT 1 FROM dbo.Meeting)
 BEGIN
-    DECLARE @Now      DATETIME2(0) = dbo.fn_Now();
+    DECLARE @Now      DATETIME2(0) = GETDATE();
     DECLARE @Today    DATETIME2(0) = DATEADD(MINUTE, -60, @Now);
     DECLARE @Yday     DATETIME2(0) = DATEADD(HOUR, 14, CAST(CAST(DATEADD(DAY, -1, @Now) AS DATE) AS DATETIME2(0)));
     DECLARE @NextWeek DATETIME2(0) = DATEADD(HOUR, 10, CAST(CAST(DATEADD(DAY, 7, @Now) AS DATE) AS DATETIME2(0)));

@@ -77,7 +77,7 @@ internal static class MobileSession
     // 沒問題時回傳 null。
     internal static async Task<IResult?> CheckMobileSessionAsync(MobileSessionData session, IConfiguration configuration)
     {
-        await using var connection = new SqlConnection(GetConnection(configuration, "LineMeetingDb"));
+        await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
         await connection.OpenAsync();
         await using var command = new SqlCommand(
             "SELECT QRCode, EndTime FROM dbo.Meeting WHERE MeetingNo = @MeetingNo AND IsDeleted = 0;", connection);

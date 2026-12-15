@@ -1,3 +1,4 @@
+using ClosedXML.Excel;
 using Microsoft.Data.SqlClient;
 
 namespace MeetingCheckin.IntegrationTests;
@@ -40,7 +41,7 @@ public class MeetingFlowTests(ApiFactory factory)
         var row = sheet.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("userID").GetString() == Demo.DoctorEmployeeNo);
         Assert.Equal("出席", row.GetProperty("attendanceStatus").GetString());
 
-        // 觸發程序留下修改歷程：誰、從哪裡簽到
+        // 有留下修改歷程：誰、從哪裡簽到
         await using var connection = new SqlConnection(factory.LineMeetingConnectionString);
         await connection.OpenAsync();
         await using var command = new SqlCommand("""
@@ -104,5 +105,27 @@ public class MeetingFlowTests(ApiFactory factory)
         Assert.NotEqual(oldToken, newToken);
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await Api.MobileAsync(phone, HttpMethod.Get, url, session)).StatusCode);
+    }
+
+    [IntegrationFact]
+    public async Task AttendanceExcel_HasMeetingNameAndSignIns()
+    {
+        var host = factory.NewClient();
+        await Api.LoginOrFailAsync(host, Demo.Host);
+        var name = Api.Unique("匯出 Excel");
+        var (meetingNo, token, end) = await Api.CreateMeetingAsync(host, name, [Demo.DoctorEmployeeNo]);
+        var session = factory.IssueMobileSession(Demo.DoctorEmployeeNo, meetingNo, token, end);
+        var signIn = await Api.MobileAsync(factory.NewClient(), HttpMethod.Post, $"/api/meetings/{meetingNo}/attendance/signin", session);
+        Assert.Equal(HttpStatusCode.OK, signIn.StatusCode);
+
+        var response = await host.GetAsync($"/api/meetings/{meetingNo}/attendance/excel");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        using var workbook = new XLWorkbook(await response.Content.ReadAsStreamAsync());
+        var sheet = workbook.Worksheet(1);
+        Assert.Equal(name, sheet.Cell("A2").GetString());
+        var doctorRow = sheet.RowsUsed().Single(r => r.Cell(4).GetString().Contains($"（{Demo.DoctorEmployeeNo}）"));
+        Assert.Equal("出席", doctorRow.Cell(6).GetString());
+        Assert.Contains(sheet.CellsUsed(), c => c.GetString().Contains("實到人數：1"));
     }
 }

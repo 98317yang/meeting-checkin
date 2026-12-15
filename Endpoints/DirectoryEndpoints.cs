@@ -7,22 +7,13 @@ internal static class DirectoryEndpoints
         app.MapGet("/api/meeting-locations", async (IConfiguration configuration) =>
         {
             var list = new List<object>();
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineMeetingDb"));
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
-            var roomColumns = await GetRoomInfoColumns(connection);
-            var sql = $"""
-                SELECT
-                    CONVERT(NVARCHAR(100), {QuoteSqlName(roomColumns.IdColumn)}) AS LocationID,
-                    LTRIM(RTRIM(CONVERT(NVARCHAR(200), {QuoteSqlName(roomColumns.NameColumn)}))) AS LocationName
-                FROM dbo.RoomInfo
-                WHERE NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(200), {QuoteSqlName(roomColumns.NameColumn)}))), N'') IS NOT NULL
-                ORDER BY LocationID;
-                """;
-            await using var command = new SqlCommand(sql, connection);
+            await using var command = new SqlCommand("SELECT RoomID, RoomName FROM dbo.RoomInfo ORDER BY RoomID", connection);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                list.Add(new { locationID = reader["LocationID"].ToString() ?? "", locationName = reader["LocationName"].ToString() ?? "" });
+                list.Add(new { locationID = reader["RoomID"].ToString(), locationName = reader["RoomName"].ToString() });
             }
             return Results.Ok(list);
         });
@@ -33,7 +24,7 @@ internal static class DirectoryEndpoints
             if (string.IsNullOrWhiteSpace(employeeNo))
                 return Results.BadRequest(new { success = false, message = "缺少員工編號。" });
 
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineDb"));
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
             const string sql = """
                 SELECT TOP (1)
                     LTRIM(RTRIM(SNTOPID)) AS EmployeeID,
@@ -109,7 +100,7 @@ internal static class DirectoryEndpoints
                 """;
 
             var list = new List<object>();
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineDb"));
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
             await using var command = new SqlCommand(sql, connection);
             await connection.OpenAsync();
 
@@ -142,7 +133,7 @@ internal static class DirectoryEndpoints
                 """;
 
             var list = new List<object>();
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineDb"));
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
             await using var command = new SqlCommand(sql, connection);
             command.Parameters.Add("@DepartmentID", SqlDbType.NVarChar, 50).Value = departmentId.Trim();
             await connection.OpenAsync();
@@ -187,7 +178,7 @@ internal static class DirectoryEndpoints
                 """;
 
             var list = new List<object>();
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineDb"));
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineDb"));
             await using var command = new SqlCommand(sql, connection);
             command.Parameters.Add("@Keyword", SqlDbType.NVarChar, 120).Value = likeValue;
             command.Parameters.Add("@Exact", SqlDbType.NVarChar, 50).Value = keyword;

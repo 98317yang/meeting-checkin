@@ -128,7 +128,6 @@ loginForm.addEventListener('submit', async (event) => {
     }
 
     sessionStorage.setItem('meetingLoginUser', JSON.stringify(result.user));
-    sessionStorage.setItem('meetingLoginUserProfileAt', String(Date.now()));
     statusMessage.textContent = '登入成功。';
     statusMessage.classList.add('is-success');
     passwordInput.value = '';

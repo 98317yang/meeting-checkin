@@ -2,9 +2,6 @@ namespace MeetingCheckin;
 
 internal static class RequestHelper
 {
-    // 同一台院內電腦的 DNS 判定結果短暫快取，避免每個頁面 / API 請求都重做反向 DNS。
-    internal static readonly ConcurrentDictionary<string, (bool IsHospitalComputer, string? ComputerName, DateTimeOffset ExpiresAt)> hospitalDeviceCache = new();
-
     internal static string GetLiffUrl(IConfiguration configuration, HttpRequest request, string token)
     {
         var encodedToken = Uri.EscapeDataString(token.Trim());
@@ -42,62 +39,51 @@ internal static class RequestHelper
             || host is "127.0.0.1" or "::1" or "[::1]";
     }
 
-    internal static async Task<(bool IsHospitalComputer, string IpAddress, string? ComputerName, string DetectionSource)> CheckHospitalPcAsync(
-        HttpContext context,
-        IWebHostEnvironment environment)
-    {
-        // 內網限制改由設定檔控制（Intranet:Enabled / AllowedIpPrefixes / ComputerNamePattern）。
-        // 未啟用時不限制來源，方便本機與展示環境使用；這個判斷放在最前面，
-        // 連線來源不明（例如在記憶體中執行的整合測試）時也一致適用。
-        var intranet = context.RequestServices.GetRequiredService<IConfiguration>().GetSection("Intranet");
-        var remoteIp = context.Connection.RemoteIpAddress;
-        if (!intranet.GetValue<bool>("Enabled"))
-            return (true, remoteIp?.ToString() ?? "", null, "intranetCheckDisabled");
-        if (remoteIp is null)
-            return (false, "", null, "unknown");
+    // 院內電腦判斷結果，以 IP 暫存，不用每個請求都查 DNS
+    private static readonly ConcurrentDictionary<string, bool> _hospitalPcCache = new();
 
+    // 只有院內電腦可以使用管理功能：IP 在允許的網段，電腦名稱也要符合醫院的命名規則
+    internal static async Task<bool> IsHospitalPcAsync(HttpContext context, IWebHostEnvironment environment)
+    {
+        var intranet = context.RequestServices.GetRequiredService<IConfiguration>().GetSection("Intranet");
+        if (!intranet.GetValue<bool>("Enabled"))
+            return true;
+
+        var remoteIp = context.Connection.RemoteIpAddress;
+        if (remoteIp is null)
+            return false;
         if (remoteIp.IsIPv4MappedToIPv6)
             remoteIp = remoteIp.MapToIPv4();
 
-        // 經由 ngrok 轉發的外部請求連線來源也是本機，因此要確認是本機直接連線，才視為院內電腦。
         if (environment.IsDevelopment() && IsLocalRequest(context))
-            return (true, remoteIp.ToString(), Environment.MachineName?.Trim(), "developmentLocalhost");
+            return true;
 
-        var ipAddress = remoteIp.ToString();
-
+        var ip = remoteIp.ToString();
         var allowedPrefixes = intranet.GetSection("AllowedIpPrefixes").Get<string[]>() ?? [];
-        if (!allowedPrefixes.Any(prefix => !string.IsNullOrWhiteSpace(prefix)
-                && ipAddress.StartsWith(prefix.Trim(), StringComparison.Ordinal)))
-            return (false, ipAddress, null, "remoteIpRejected");
+        if (!allowedPrefixes.Any(prefix => ip.StartsWith(prefix)))
+            return false;
 
-        var computerNamePattern = intranet["ComputerNamePattern"];
-        if (string.IsNullOrWhiteSpace(computerNamePattern))
-            return (true, ipAddress, null, "remoteIpAllowed");
+        var pattern = intranet["ComputerNamePattern"];
+        if (string.IsNullOrWhiteSpace(pattern))
+            return true;
 
-        var now = DateTimeOffset.UtcNow;
-        if (hospitalDeviceCache.TryGetValue(ipAddress, out var cachedDevice)
-            && cachedDevice.ExpiresAt > now)
-        {
-            return (cachedDevice.IsHospitalComputer, ipAddress, cachedDevice.ComputerName, "remoteConnectionCached");
-        }
+        if (_hospitalPcCache.TryGetValue(ip, out var cached))
+            return cached;
 
-        string? computerName = null;
+        var isHospitalPc = false;
         try
         {
-            var hostEntry = await Dns.GetHostEntryAsync(remoteIp).WaitAsync(TimeSpan.FromSeconds(3));
-            var hostName = hostEntry.HostName?.Trim();
-            computerName = string.IsNullOrWhiteSpace(hostName) ? null : hostName.Split('.')[0].Trim();
+            var host = await Dns.GetHostEntryAsync(remoteIp).WaitAsync(TimeSpan.FromSeconds(3));
+            var computerName = host.HostName.Split('.')[0];
+            isHospitalPc = Regex.IsMatch(computerName, pattern, RegexOptions.IgnoreCase);
         }
-        catch
+        catch (Exception)
         {
-            computerName = null;
+            // 查不到電腦名稱就當作不是院內電腦
         }
 
-        var computerNameMatched = !string.IsNullOrWhiteSpace(computerName)
-            && Regex.IsMatch(computerName, computerNamePattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
-        hospitalDeviceCache[ipAddress] = (computerNameMatched, computerName, computerNameMatched ? now.AddMinutes(30) : now.AddSeconds(30));
-        return (computerNameMatched, ipAddress, computerName, "remoteConnection");
+        _hospitalPcCache[ip] = isHospitalPc;
+        return isHospitalPc;
     }
 
     private static readonly HashSet<string> PublicFiles = new(StringComparer.OrdinalIgnoreCase)

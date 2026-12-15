@@ -6,10 +6,10 @@ internal static class MeetingEndpoints
     {
         // 建立者一律是目前登入的人，不採用前端送來的 CurrentUserID。
         app.MapPost("/api/meetings", async (MeetingSaveRequest request, ClaimsPrincipal principal, IConfiguration configuration) =>
-            await SaveMeeting(request with { CurrentUserID = GetUserId(principal) }, null, configuration));
+            await SaveMeeting(request with { CurrentUserID = RequestHelper.GetUserId(principal) }, null, configuration));
 
         app.MapPut("/api/meetings/{meetingNo}", async (string meetingNo, MeetingSaveRequest request, ClaimsPrincipal principal, IConfiguration configuration) =>
-            await SaveMeeting(request with { CurrentUserID = GetUserId(principal) }, meetingNo, configuration));
+            await SaveMeeting(request with { CurrentUserID = RequestHelper.GetUserId(principal) }, meetingNo, configuration));
 
         app.MapGet("/api/meetings", async (
             ClaimsPrincipal principal,
@@ -18,17 +18,14 @@ internal static class MeetingEndpoints
             DateTime? endDate,
             IConfiguration configuration) =>
         {
-            var userId = GetUserId(principal);
+            var userId = RequestHelper.GetUserId(principal);
             var list = new List<object>();
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineMeetingDb"));
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
 
-            var roomColumns = await GetRoomInfoColumns(connection);
-            var sql = $"""
+            const string sql = """
                 SELECT
-                    (SELECT TOP (1) LTRIM(RTRIM(CONVERT(NVARCHAR(200), ri.{QuoteSqlName(roomColumns.NameColumn)})))
-                     FROM dbo.RoomInfo ri
-                     WHERE CONVERT(NVARCHAR(100), ri.{QuoteSqlName(roomColumns.IdColumn)}) = m.RoomID) AS RoomName,
+                    ri.RoomName,
                     m.MeetingNo, m.MeetingName, m.MeetingSubName,
                     m.StartTime, m.EndTime,
                     m.LocationType, m.RoomID, m.CustomLocation,
@@ -47,6 +44,7 @@ internal static class MeetingEndpoints
                     CAST(CASE WHEN m.CreateUser = @User THEN 1 ELSE 0 END AS BIT) AS IsCreator,
                     CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.MeetingParticipant hp JOIN dbo.MeetingAttendance ha ON ha.ParticipantID = hp.ParticipantID WHERE hp.MeetingNo = m.MeetingNo) THEN 1 ELSE 0 END AS BIT) AS HasAttendance
                 FROM dbo.Meeting m
+                LEFT JOIN dbo.RoomInfo ri ON ri.RoomID = m.RoomID
                 LEFT JOIN LineDB.dbo.UserInfo u1 ON u1.SNTOPID = m.Host1
                 LEFT JOIN LineDB.dbo.UserInfo u2 ON u2.SNTOPID = m.Host2
                 LEFT JOIN LineDB.dbo.UserInfo u3 ON u3.SNTOPID = m.Host3
@@ -65,7 +63,7 @@ internal static class MeetingEndpoints
 
             await using var command = new SqlCommand(sql, connection);
             command.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = userId.Trim();
-            command.Parameters.Add("@Keyword", SqlDbType.NVarChar, 100).Value = DbValue(keyword);
+            command.Parameters.Add("@Keyword", SqlDbType.NVarChar, 100).Value = Db.DbValue(keyword);
             command.Parameters.Add("@StartDate", SqlDbType.DateTime2).Value = (object?)startDate ?? DBNull.Value;
             command.Parameters.Add("@EndDate", SqlDbType.DateTime2).Value = (object?)endDate ?? DBNull.Value;
 
@@ -82,15 +80,15 @@ internal static class MeetingEndpoints
             IDataProtectionProvider dataProtectionProvider,
             IConfiguration configuration) =>
         {
-            if (!TryReadMobileSession(httpRequest, dataProtectionProvider, out var mobileSession))
-                return SessionExpired();
+            if (!MobileSession.TryReadMobileSession(httpRequest, dataProtectionProvider, out var mobileSession))
+                return MobileSession.SessionExpired();
 
             if (!string.Equals(mobileSession!.MeetingToken, token.Trim(), StringComparison.Ordinal))
-                return SessionExpired();
-            if (await CheckMobileSessionAsync(mobileSession, configuration) is { } sessionProblem)
+                return MobileSession.SessionExpired();
+            if (await MobileSession.CheckMobileSessionAsync(mobileSession, configuration) is { } sessionProblem)
                 return sessionProblem;
 
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineMeetingDb"));
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
             await using var find = new SqlCommand("SELECT MeetingNo FROM dbo.Meeting WHERE QRCode = @Token AND ISNULL(IsDeleted, 0) = 0;", connection);
             find.Parameters.Add("@Token", SqlDbType.VarChar, 100).Value = token.Trim();
@@ -99,18 +97,18 @@ internal static class MeetingEndpoints
                 return Results.NotFound(new { success = false, message = "QR Code 無效或找不到會議。" });
 
             if (!string.Equals(mobileSession.MeetingNo, meetingNo, StringComparison.OrdinalIgnoreCase))
-                return SessionExpired();
+                return MobileSession.SessionExpired();
 
             return await GetMeetingDetail(meetingNo, mobileSession.EmployeeNo, configuration);
         }).AllowAnonymous();
 
         app.MapGet("/api/meetings/{meetingNo}", async (string meetingNo, ClaimsPrincipal principal, IConfiguration configuration) =>
-            await GetMeetingDetail(meetingNo, GetUserId(principal), configuration));
+            await GetMeetingDetail(meetingNo, RequestHelper.GetUserId(principal), configuration));
 
         app.MapDelete("/api/meetings/{meetingNo}", async (string meetingNo, ClaimsPrincipal principal, IConfiguration configuration) =>
         {
-            var userId = GetUserId(principal);
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineMeetingDb"));
+            var userId = RequestHelper.GetUserId(principal);
+            await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
             await connection.OpenAsync();
 
             // 只有建立者能刪除，而且已有人簽到的會議不能刪除，避免簽到紀錄跟著從畫面上消失。
@@ -137,10 +135,10 @@ internal static class MeetingEndpoints
             const string sql = """
                 UPDATE m
                 SET IsDeleted = 1,
-                    DeleteTime = dbo.fn_Now(),
+                    DeleteTime = GETDATE(),
                     DeleteUser = @User,
                     UpdateUser = @User,
-                    UpdateTime = dbo.fn_Now()
+                    UpdateTime = GETDATE()
                 FROM dbo.Meeting AS m
                 WHERE m.MeetingNo = @MeetingNo
                   AND m.IsDeleted = 0
@@ -171,8 +169,8 @@ internal static class MeetingEndpoints
         DateTime end;
         try
         {
-            start = CombineDateTime(request.Date, request.Start);
-            end = CombineDateTime(request.Date, request.End);
+            start = ParticipantHelper.CombineDateTime(request.Date, request.Start);
+            end = ParticipantHelper.CombineDateTime(request.Date, request.End);
         }
         catch (ArgumentException ex)
         {
@@ -209,232 +207,228 @@ internal static class MeetingEndpoints
         if (locationType == 2 && string.IsNullOrWhiteSpace(request.CustomLocation))
             return Results.BadRequest(new { success = false, message = "請輸入自訂會議地點。" });
 
-        // 遇到資料庫死結時整筆交易重新執行（最多 3 次），使用者不會看到錯誤。
-        return await RetryOnDeadlock(async () =>
+        await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
+        await connection.OpenAsync();
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable);
+
+        try
         {
-            await using var connection = new SqlConnection(GetConnection(configuration, "LineMeetingDb"));
-            await connection.OpenAsync();
-            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable);
+            var meetingNo = existingMeetingNo?.Trim();
+            var isNew = string.IsNullOrWhiteSpace(meetingNo);
+            var meetingEnded = false;
 
-            try
+            if (isNew)
             {
-                var meetingNo = existingMeetingNo?.Trim();
-                var isNew = string.IsNullOrWhiteSpace(meetingNo);
-                var meetingEnded = false;
-
-                if (isNew)
-                {
-                    var prefix = start.ToString("yyyyMM");
-                    const string noSql = """
-                        SELECT @Prefix + RIGHT('0000' + CONVERT(VARCHAR(4),
-                            ISNULL(MAX(TRY_CONVERT(INT, RIGHT(MeetingNo, 4))), 0) + 1), 4)
-                        FROM dbo.Meeting WITH (UPDLOCK, HOLDLOCK)
-                        WHERE MeetingNo LIKE @Prefix + '%';
-                        """;
-                    await using var noCommand = new SqlCommand(noSql, connection, tx);
-                    noCommand.Parameters.Add("@Prefix", SqlDbType.VarChar, 6).Value = prefix;
-                    meetingNo = Convert.ToString(await noCommand.ExecuteScalarAsync())!;
-                }
-                else
-                {
-                    // 讀出目前的會議狀態並鎖定，用來判斷版本與修改限制。
-                    const string checkSql = """
-                        SELECT m.RowVer, m.StartTime, m.EndTime, m.AllowWalkIn,
-                               m.Host1, m.Host2, m.Host3,
-                               CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.MeetingParticipant hp JOIN dbo.MeetingAttendance ha ON ha.ParticipantID = hp.ParticipantID WHERE hp.MeetingNo = m.MeetingNo) THEN 1 ELSE 0 END AS BIT) AS HasAttendance
-                        FROM dbo.Meeting AS m WITH (UPDLOCK, HOLDLOCK)
-                        WHERE m.MeetingNo = @MeetingNo
-                          AND m.IsDeleted = 0
-                          AND @User IN (m.CreateUser, m.Host1, m.Host2, m.Host3);
-                        """;
-                    await using var check = new SqlCommand(checkSql, connection, tx);
-                    check.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
-                    check.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = user;
-                    await using (var current = await check.ExecuteReaderAsync())
-                    {
-                        if (!await current.ReadAsync())
-                            throw new InvalidOperationException("找不到會議，或您沒有修改權限。");
-
-                        // 樂觀並行控制：編輯頁送回開啟時的版本。不同代表這段期間有人存過，避免互相覆蓋。
-                        if (MeetingRule.CheckVersion(request.RowVersion, Convert.ToBase64String((byte[])current["RowVer"])) is { } versionProblem)
-                            throw new InvalidOperationException(versionProblem);
-
-                        static string? Slot(object value) => value is DBNull ? null : value.ToString();
-                        var originalEnd = Convert.ToDateTime(current["EndTime"]);
-                        var fieldProblem = MeetingRule.CheckMeetingFields(
-                            hasAttendance: Convert.ToBoolean(current["HasAttendance"]),
-                            originalStart: Convert.ToDateTime(current["StartTime"]),
-                            originalEnd: originalEnd,
-                            originalHosts: [Slot(current["Host1"]), Slot(current["Host2"]), Slot(current["Host3"])],
-                            originalWalkIn: Convert.ToBoolean(current["AllowWalkIn"]),
-                            newStart: start,
-                            newHosts: [request.Host1UserID, request.Host2UserID, request.Host3UserID],
-                            newWalkIn: request.AllowWalkIn,
-                            now: TaipeiTime.Now);
-                        if (fieldProblem is not null)
-                            throw new InvalidOperationException(fieldProblem);
-                        meetingEnded = MeetingRule.HasEnded(originalEnd, TaipeiTime.Now);
-                    }
-                }
-
-                if (isNew)
-                {
-                    const string insertSql = """
-                        INSERT dbo.Meeting
-                        (
-                            MeetingNo, MeetingName, MeetingSubName, StartTime, EndTime,
-                            LocationType, RoomID, CustomLocation,
-                            Host1, Host2, Host3,
-                            QRCode, CreateUser, CreateTime,
-                            UpdateUser, UpdateTime, Description,
-                            AllowWalkIn, ExpectedCount
-                        )
-                        VALUES
-                        (
-                            @MeetingNo, @Name, @SubName, @Start, @End,
-                            @LocationType, @RoomID, @CustomLocation,
-                            @Host1, @Host2, @Host3,
-                            @QRCode, @User, dbo.fn_Now(),
-                            NULL, NULL, @Description,
-                            @AllowWalkIn, @ExpectedCount
-                        );
-                        """;
-                    var qrToken = await NewUniqueTokenAsync(connection, tx, meetingNo!);
-                    await using var command = new SqlCommand(insertSql, connection, tx);
-                    AddMeetingParameters(command, meetingNo!, request, start, end, locationType, qrToken);
-                    await command.ExecuteNonQueryAsync();
-                }
-                else
-                {
-                    const string updateSql = """
-                        UPDATE dbo.Meeting
-                        SET MeetingName = @Name,
-                            MeetingSubName = @SubName,
-                            StartTime = @Start,
-                            EndTime = @End,
-                            LocationType = @LocationType,
-                            RoomID = @RoomID,
-                            CustomLocation = @CustomLocation,
-                            Host1 = @Host1,
-                            Host2 = @Host2,
-                            Host3 = @Host3,
-                            Description = @Description,
-                            AllowWalkIn = @AllowWalkIn,
-                            ExpectedCount = @ExpectedCount,
-                            UpdateUser = @User,
-                            UpdateTime = dbo.fn_Now()
-                        WHERE MeetingNo = @MeetingNo;
-                        """;
-                    await using var command = new SqlCommand(updateSql, connection, tx);
-                    AddMeetingParameters(command, meetingNo!, request, start, end, locationType, "");
-                    if (await command.ExecuteNonQueryAsync() == 0)
-                        throw new InvalidOperationException("會議無法修改，請確認權限或會議是否存在。");
-                }
-
-                // 同步受邀名單（Source = 1）。現場加入者（Source = 2）與訪客（Source = 3）不在此頁維護。
-                var existingInvited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var existingWalkIns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                const string existingSql = """
-                    SELECT EmployeeNo, Source
-                    FROM dbo.MeetingParticipant WITH (UPDLOCK, HOLDLOCK)
-                    WHERE MeetingNo = @MeetingNo AND ParticipantType = 1;
+                var prefix = start.ToString("yyyyMM");
+                const string noSql = """
+                    SELECT @Prefix + RIGHT('0000' + CONVERT(VARCHAR(4),
+                        ISNULL(MAX(TRY_CONVERT(INT, RIGHT(MeetingNo, 4))), 0) + 1), 4)
+                    FROM dbo.Meeting WITH (UPDLOCK, HOLDLOCK)
+                    WHERE MeetingNo LIKE @Prefix + '%';
                     """;
-                await using (var existingCommand = new SqlCommand(existingSql, connection, tx))
-                {
-                    existingCommand.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
-                    await using var reader = await existingCommand.ExecuteReaderAsync();
-                    while (await reader.ReadAsync())
-                    {
-                        var employeeNo = reader["EmployeeNo"].ToString()?.Trim() ?? "";
-                        if (Convert.ToInt32(reader["Source"]) == 1) existingInvited.Add(employeeNo);
-                        else existingWalkIns.Add(employeeNo);
-                    }
-                }
-
-                var submittedInvited = internalPeople.ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (MeetingRule.CheckInvitedList(meetingEnded, existingInvited, submittedInvited) is { } listProblem)
-                    throw new InvalidOperationException(listProblem);
-                var removedInvited = existingInvited.Where(x => !submittedInvited.Contains(x)).ToList();
-
-                // 已經簽到的人不可從名單移除，避免修改會議時連帶刪掉簽到紀錄。
-                // 資料庫的外來鍵也會擋下這種刪除，這裡先檢查是為了給出看得懂的訊息。
-                if (removedInvited.Count > 0)
-                {
-                    var signedRemoved = new List<string>();
-                    const string signedSql = """
-                        SELECT p.EmployeeNo, ISNULL(NULLIF(LTRIM(RTRIM(u.CNM)), N''), p.EmployeeNo) AS DisplayName
-                        FROM dbo.MeetingParticipant AS p
-                        JOIN dbo.MeetingAttendance AS a ON a.ParticipantID = p.ParticipantID
-                        LEFT JOIN LineDB.dbo.UserInfo AS u ON u.SNTOPID = p.EmployeeNo
-                        WHERE p.MeetingNo = @MeetingNo
-                          AND p.ParticipantType = 1;
-                        """;
-                    await using (var signedCommand = new SqlCommand(signedSql, connection, tx))
-                    {
-                        signedCommand.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
-                        await using var signedReader = await signedCommand.ExecuteReaderAsync();
-                        var removedSet = removedInvited.ToHashSet(StringComparer.OrdinalIgnoreCase);
-                        while (await signedReader.ReadAsync())
-                        {
-                            var employeeNo = signedReader["EmployeeNo"]?.ToString()?.Trim() ?? "";
-                            if (removedSet.Contains(employeeNo))
-                                signedRemoved.Add($"{signedReader["DisplayName"]}（{employeeNo}）");
-                        }
-                    }
-
-                    if (signedRemoved.Count > 0)
-                        throw new InvalidOperationException(
-                            $"以下人員已有簽到紀錄，無法從參與名單移除：{string.Join("、", signedRemoved)}。如需更正，請至簽到名單調整。");
-                }
-
-                foreach (var removed in removedInvited)
-                {
-                    await using var deleteParticipant = new SqlCommand(
-                        "DELETE FROM dbo.MeetingParticipant WHERE MeetingNo=@MeetingNo AND EmployeeNo=@EmployeeNo AND Source=1;",
-                        connection, tx);
-                    deleteParticipant.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
-                    deleteParticipant.Parameters.Add("@EmployeeNo", SqlDbType.VarChar, 20).Value = removed;
-                    await deleteParticipant.ExecuteNonQueryAsync();
-                }
-
-                foreach (var employeeNo in submittedInvited)
-                {
-                    string sql;
-                    if (existingInvited.Contains(employeeNo))
-                        sql = """
-                            UPDATE dbo.MeetingParticipant
-                            SET UpdateUser=@User, UpdateTime=dbo.fn_Now()
-                            WHERE MeetingNo=@MeetingNo AND EmployeeNo=@EmployeeNo;
-                            """;
-                    else if (existingWalkIns.Contains(employeeNo))
-                        // 原本是現場加入的人，主持人這次把他正式加進名單：升級為受邀者，保留原本的簽到紀錄。
-                        sql = """
-                            UPDATE dbo.MeetingParticipant
-                            SET Source=1, UpdateUser=@User, UpdateTime=dbo.fn_Now()
-                            WHERE MeetingNo=@MeetingNo AND EmployeeNo=@EmployeeNo;
-                            """;
-                    else
-                        sql = """
-                            INSERT dbo.MeetingParticipant
-                                (MeetingNo, ParticipantType, Source, EmployeeNo, CreateUser, CreateTime)
-                            VALUES (@MeetingNo, 1, 1, @EmployeeNo, @User, dbo.fn_Now());
-                            """;
-                    await using var command = new SqlCommand(sql, connection, tx);
-                    command.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
-                    command.Parameters.Add("@EmployeeNo", SqlDbType.VarChar, 20).Value = employeeNo;
-                    command.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = user;
-                    await command.ExecuteNonQueryAsync();
-                }
-
-                await tx.CommitAsync();
-                return Results.Ok(new { success = true, meetingNo, meetingID = meetingNo });
+                await using var noCommand = new SqlCommand(noSql, connection, tx);
+                noCommand.Parameters.Add("@Prefix", SqlDbType.VarChar, 6).Value = prefix;
+                meetingNo = Convert.ToString(await noCommand.ExecuteScalarAsync())!;
             }
-            catch (Exception ex) when (!IsDeadlock(ex))
+            else
             {
-                await tx.RollbackAsync();
-                return Results.Json(new { success = false, message = GetErrorMessage(ex) }, statusCode: 400);
+                // 讀出目前的會議狀態並鎖定，用來判斷版本與修改限制。
+                const string checkSql = """
+                    SELECT m.RowVer, m.StartTime, m.EndTime, m.AllowWalkIn,
+                           m.Host1, m.Host2, m.Host3,
+                           CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.MeetingParticipant hp JOIN dbo.MeetingAttendance ha ON ha.ParticipantID = hp.ParticipantID WHERE hp.MeetingNo = m.MeetingNo) THEN 1 ELSE 0 END AS BIT) AS HasAttendance
+                    FROM dbo.Meeting AS m WITH (UPDLOCK, HOLDLOCK)
+                    WHERE m.MeetingNo = @MeetingNo
+                      AND m.IsDeleted = 0
+                      AND @User IN (m.CreateUser, m.Host1, m.Host2, m.Host3);
+                    """;
+                await using var check = new SqlCommand(checkSql, connection, tx);
+                check.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
+                check.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = user;
+                await using (var current = await check.ExecuteReaderAsync())
+                {
+                    if (!await current.ReadAsync())
+                        throw new InvalidOperationException("找不到會議，或您沒有修改權限。");
+
+                    // 樂觀並行控制：編輯頁送回開啟時的版本。不同代表這段期間有人存過，避免互相覆蓋。
+                    if (MeetingRule.CheckVersion(request.RowVersion, Convert.ToBase64String((byte[])current["RowVer"])) is { } versionProblem)
+                        throw new InvalidOperationException(versionProblem);
+
+                    static string? Slot(object value) => value is DBNull ? null : value.ToString();
+                    var originalEnd = Convert.ToDateTime(current["EndTime"]);
+                    var fieldProblem = MeetingRule.CheckMeetingFields(
+                        hasAttendance: Convert.ToBoolean(current["HasAttendance"]),
+                        originalStart: Convert.ToDateTime(current["StartTime"]),
+                        originalEnd: originalEnd,
+                        originalHosts: [Slot(current["Host1"]), Slot(current["Host2"]), Slot(current["Host3"])],
+                        originalWalkIn: Convert.ToBoolean(current["AllowWalkIn"]),
+                        newStart: start,
+                        newHosts: [request.Host1UserID, request.Host2UserID, request.Host3UserID],
+                        newWalkIn: request.AllowWalkIn,
+                        now: TaipeiTime.Now);
+                    if (fieldProblem is not null)
+                        throw new InvalidOperationException(fieldProblem);
+                    meetingEnded = MeetingRule.HasEnded(originalEnd, TaipeiTime.Now);
+                }
             }
-        });
+
+            if (isNew)
+            {
+                const string insertSql = """
+                    INSERT dbo.Meeting
+                    (
+                        MeetingNo, MeetingName, MeetingSubName, StartTime, EndTime,
+                        LocationType, RoomID, CustomLocation,
+                        Host1, Host2, Host3,
+                        QRCode, CreateUser, CreateTime,
+                        UpdateUser, UpdateTime, Description,
+                        AllowWalkIn, ExpectedCount
+                    )
+                    VALUES
+                    (
+                        @MeetingNo, @Name, @SubName, @Start, @End,
+                        @LocationType, @RoomID, @CustomLocation,
+                        @Host1, @Host2, @Host3,
+                        @QRCode, @User, GETDATE(),
+                        NULL, NULL, @Description,
+                        @AllowWalkIn, @ExpectedCount
+                    );
+                    """;
+                var qrToken = await QrToken.NewUniqueTokenAsync(connection, tx, meetingNo!);
+                await using var command = new SqlCommand(insertSql, connection, tx);
+                AddMeetingParameters(command, meetingNo!, request, start, end, locationType, qrToken);
+                await command.ExecuteNonQueryAsync();
+            }
+            else
+            {
+                const string updateSql = """
+                    UPDATE dbo.Meeting
+                    SET MeetingName = @Name,
+                        MeetingSubName = @SubName,
+                        StartTime = @Start,
+                        EndTime = @End,
+                        LocationType = @LocationType,
+                        RoomID = @RoomID,
+                        CustomLocation = @CustomLocation,
+                        Host1 = @Host1,
+                        Host2 = @Host2,
+                        Host3 = @Host3,
+                        Description = @Description,
+                        AllowWalkIn = @AllowWalkIn,
+                        ExpectedCount = @ExpectedCount,
+                        UpdateUser = @User,
+                        UpdateTime = GETDATE()
+                    WHERE MeetingNo = @MeetingNo;
+                    """;
+                await using var command = new SqlCommand(updateSql, connection, tx);
+                AddMeetingParameters(command, meetingNo!, request, start, end, locationType, "");
+                if (await command.ExecuteNonQueryAsync() == 0)
+                    throw new InvalidOperationException("會議無法修改，請確認權限或會議是否存在。");
+            }
+
+            // 同步受邀名單（Source = 1）。現場加入者（Source = 2）與訪客（Source = 3）不在此頁維護。
+            var existingInvited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var existingWalkIns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            const string existingSql = """
+                SELECT EmployeeNo, Source
+                FROM dbo.MeetingParticipant WITH (UPDLOCK, HOLDLOCK)
+                WHERE MeetingNo = @MeetingNo AND ParticipantType = 1;
+                """;
+            await using (var existingCommand = new SqlCommand(existingSql, connection, tx))
+            {
+                existingCommand.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
+                await using var reader = await existingCommand.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var employeeNo = reader["EmployeeNo"].ToString()?.Trim() ?? "";
+                    if (Convert.ToInt32(reader["Source"]) == 1) existingInvited.Add(employeeNo);
+                    else existingWalkIns.Add(employeeNo);
+                }
+            }
+
+            var submittedInvited = internalPeople.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (MeetingRule.CheckInvitedList(meetingEnded, existingInvited, submittedInvited) is { } listProblem)
+                throw new InvalidOperationException(listProblem);
+            var removedInvited = existingInvited.Where(x => !submittedInvited.Contains(x)).ToList();
+
+            // 已經簽到的人不可從名單移除，避免修改會議時連帶刪掉簽到紀錄。
+            // 資料庫的外來鍵也會擋下這種刪除，這裡先檢查是為了給出看得懂的訊息。
+            if (removedInvited.Count > 0)
+            {
+                var signedRemoved = new List<string>();
+                const string signedSql = """
+                    SELECT p.EmployeeNo, ISNULL(NULLIF(LTRIM(RTRIM(u.CNM)), N''), p.EmployeeNo) AS DisplayName
+                    FROM dbo.MeetingParticipant AS p
+                    JOIN dbo.MeetingAttendance AS a ON a.ParticipantID = p.ParticipantID
+                    LEFT JOIN LineDB.dbo.UserInfo AS u ON u.SNTOPID = p.EmployeeNo
+                    WHERE p.MeetingNo = @MeetingNo
+                      AND p.ParticipantType = 1;
+                    """;
+                await using (var signedCommand = new SqlCommand(signedSql, connection, tx))
+                {
+                    signedCommand.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
+                    await using var signedReader = await signedCommand.ExecuteReaderAsync();
+                    var removedSet = removedInvited.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    while (await signedReader.ReadAsync())
+                    {
+                        var employeeNo = signedReader["EmployeeNo"]?.ToString()?.Trim() ?? "";
+                        if (removedSet.Contains(employeeNo))
+                            signedRemoved.Add($"{signedReader["DisplayName"]}（{employeeNo}）");
+                    }
+                }
+
+                if (signedRemoved.Count > 0)
+                    throw new InvalidOperationException(
+                        $"以下人員已有簽到紀錄，無法從參與名單移除：{string.Join("、", signedRemoved)}。如需更正，請至簽到名單調整。");
+            }
+
+            foreach (var removed in removedInvited)
+            {
+                await using var deleteParticipant = new SqlCommand(
+                    "DELETE FROM dbo.MeetingParticipant WHERE MeetingNo=@MeetingNo AND EmployeeNo=@EmployeeNo AND Source=1;",
+                    connection, tx);
+                deleteParticipant.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
+                deleteParticipant.Parameters.Add("@EmployeeNo", SqlDbType.VarChar, 20).Value = removed;
+                await deleteParticipant.ExecuteNonQueryAsync();
+            }
+
+            foreach (var employeeNo in submittedInvited)
+            {
+                string sql;
+                if (existingInvited.Contains(employeeNo))
+                    sql = """
+                        UPDATE dbo.MeetingParticipant
+                        SET UpdateUser=@User, UpdateTime=GETDATE()
+                        WHERE MeetingNo=@MeetingNo AND EmployeeNo=@EmployeeNo;
+                        """;
+                else if (existingWalkIns.Contains(employeeNo))
+                    // 原本是現場加入的人，主持人這次把他正式加進名單：升級為受邀者，保留原本的簽到紀錄。
+                    sql = """
+                        UPDATE dbo.MeetingParticipant
+                        SET Source=1, UpdateUser=@User, UpdateTime=GETDATE()
+                        WHERE MeetingNo=@MeetingNo AND EmployeeNo=@EmployeeNo;
+                        """;
+                else
+                    sql = """
+                        INSERT dbo.MeetingParticipant
+                            (MeetingNo, ParticipantType, Source, EmployeeNo, CreateUser, CreateTime)
+                        VALUES (@MeetingNo, 1, 1, @EmployeeNo, @User, GETDATE());
+                        """;
+                await using var command = new SqlCommand(sql, connection, tx);
+                command.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo!;
+                command.Parameters.Add("@EmployeeNo", SqlDbType.VarChar, 20).Value = employeeNo;
+                command.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = user;
+                await command.ExecuteNonQueryAsync();
+            }
+
+            await tx.CommitAsync();
+            return Results.Ok(new { success = true, meetingNo, meetingID = meetingNo });
+        }
+        catch (Exception ex)
+        {
+            await tx.RollbackAsync();
+            return Results.Json(new { success = false, message = Db.GetErrorMessage(ex) }, statusCode: 400);
+        }
     }
 
     internal static void AddMeetingParameters(
@@ -458,27 +452,27 @@ internal static class MeetingEndpoints
 
         command.Parameters.Add("@MeetingNo", SqlDbType.VarChar, 20).Value = meetingNo;
         command.Parameters.Add("@Name", SqlDbType.NVarChar, 100).Value = request.Name.Trim();
-        command.Parameters.Add("@SubName", SqlDbType.NVarChar, 100).Value = DbValue(request.SubName);
+        command.Parameters.Add("@SubName", SqlDbType.NVarChar, 100).Value = Db.DbValue(request.SubName);
         command.Parameters.Add("@Start", SqlDbType.DateTime2).Value = start;
         command.Parameters.Add("@End", SqlDbType.DateTime2).Value = end;
         command.Parameters.Add("@LocationType", SqlDbType.TinyInt).Value = locationType;
         command.Parameters.Add("@RoomID", SqlDbType.NVarChar, 20).Value =
             locationType == 1 && !string.IsNullOrWhiteSpace(request.LocationID) ? request.LocationID.Trim() : DBNull.Value;
         command.Parameters.Add("@CustomLocation", SqlDbType.NVarChar, 200).Value =
-            locationType == 2 ? DbValue(request.CustomLocation) : DBNull.Value;
+            locationType == 2 ? Db.DbValue(request.CustomLocation) : DBNull.Value;
         command.Parameters.Add("@Host1", SqlDbType.VarChar, 20).Value = request.Host1UserID.Trim();
-        command.Parameters.Add("@Host2", SqlDbType.VarChar, 20).Value = DbValue(request.Host2UserID);
-        command.Parameters.Add("@Host3", SqlDbType.VarChar, 20).Value = DbValue(request.Host3UserID);
+        command.Parameters.Add("@Host2", SqlDbType.VarChar, 20).Value = Db.DbValue(request.Host2UserID);
+        command.Parameters.Add("@Host3", SqlDbType.VarChar, 20).Value = Db.DbValue(request.Host3UserID);
         command.Parameters.Add("@QRCode", SqlDbType.VarChar, 100).Value = qrCode;
         command.Parameters.Add("@User", SqlDbType.VarChar, 20).Value = request.CurrentUserID.Trim();
-        command.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value = DbValue(request.Note);
+        command.Parameters.Add("@Description", SqlDbType.NVarChar, 1000).Value = Db.DbValue(request.Note);
         command.Parameters.Add("@AllowWalkIn", SqlDbType.Bit).Value = request.AllowWalkIn;
         command.Parameters.Add("@ExpectedCount", SqlDbType.Int).Value = expectedCount;
     }
 
     internal static async Task<IResult> GetMeetingDetail(string meetingNo, string userId, IConfiguration configuration)
     {
-        await using var connection = new SqlConnection(GetConnection(configuration, "LineMeetingDb"));
+        await using var connection = new SqlConnection(Db.GetConnection(configuration, "LineMeetingDb"));
         await connection.OpenAsync();
 
         const string meetingSql = """
@@ -564,7 +558,7 @@ internal static class MeetingEndpoints
             };
             await reader.CloseAsync();
 
-            var locationDisplay = await GetLocationName(connection, detailData.locationType, detailData.roomId, detailData.customLocation);
+            var locationDisplay = await Db.GetLocationName(connection, detailData.locationType, detailData.roomId, detailData.customLocation);
             meeting = new
             {
                 detailData.id,
@@ -626,7 +620,7 @@ internal static class MeetingEndpoints
                 var isInternal = participantType == 1;
                 participants.Add(new
                 {
-                    userID = GetRowKey(participantType, reader["EmployeeNo"], Convert.ToInt32(reader["ParticipantID"])),
+                    userID = ParticipantHelper.GetRowKey(participantType, reader["EmployeeNo"], Convert.ToInt32(reader["ParticipantID"])),
                     employeeId = isInternal ? reader["EmployeeNo"].ToString() : null,
                     sntopid = isInternal ? reader["EmployeeNo"].ToString() : null,
                     name = reader["Name"].ToString(),
@@ -637,7 +631,7 @@ internal static class MeetingEndpoints
                     dpid = isInternal ? reader["DepartmentID"].ToString() : "",
                     title = reader["Title"].ToString(),
                     participantType = isInternal ? "Internal" : "External",
-                    source = SourceName(Convert.ToInt32(reader["Source"])),
+                    source = ParticipantHelper.SourceName(Convert.ToInt32(reader["Source"])),
                     guestName = isInternal ? null : reader["GuestName"].ToString(),
                     guestOrg = isInternal ? null : reader["GuestOrg"].ToString(),
                     signInTime = reader["SignInTime"] is DBNull ? "" : Convert.ToDateTime(reader["SignInTime"]).ToString("yyyy-MM-dd HH:mm"),
@@ -650,17 +644,14 @@ internal static class MeetingEndpoints
         return Results.Ok(new { success = true, meeting, participants });
     }
 
-    internal static object MapMeeting(SqlDataReader reader, bool detail = false)
+    internal static object MapMeeting(SqlDataReader reader)
     {
         var start = Convert.ToDateTime(reader["StartTime"]);
         var end = Convert.ToDateTime(reader["EndTime"]);
         var locationType = Convert.ToInt32(reader["LocationType"]);
         var custom = reader["CustomLocation"] is DBNull ? "" : reader["CustomLocation"].ToString() ?? "";
         var room = reader["RoomID"] is DBNull ? "" : reader["RoomID"].ToString() ?? "";
-        var roomName = Enumerable.Range(0, reader.FieldCount).Any(i => reader.GetName(i) == "RoomName")
-                       && reader["RoomName"] is not DBNull
-            ? reader["RoomName"].ToString() ?? ""
-            : "";
+        var roomName = reader["RoomName"] is DBNull ? "" : reader["RoomName"].ToString() ?? "";
 
         return new
         {
@@ -700,9 +691,8 @@ internal static class MeetingEndpoints
             expectedCount = Convert.ToInt32(reader["ExpectedCount"]),
             participantCount = Convert.ToInt32(reader["ParticipantCount"]),
             lastSavedAt = reader["UpdateTime"] is DBNull ? reader["CreateTime"] : reader["UpdateTime"],
-            // 只有建立者、且尚無人簽到時才能刪除（清單 API 才有這兩欄）。
-            canDelete = HasColumn(reader, "IsCreator")
-                        && MeetingRule.CanDelete(Convert.ToBoolean(reader["IsCreator"]), Convert.ToBoolean(reader["HasAttendance"]))
+            // 建立者、而且還沒有人簽到才能刪除
+            canDelete = MeetingRule.CanDelete(Convert.ToBoolean(reader["IsCreator"]), Convert.ToBoolean(reader["HasAttendance"]))
         };
     }
 

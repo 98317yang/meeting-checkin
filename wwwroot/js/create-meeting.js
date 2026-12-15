@@ -60,7 +60,7 @@ async function loadStaff(dept) {
   if (!staffCache.has(dept))
     staffCache.set(
       dept,
-      cachedApi(`api/users?departmentId=${encodeURIComponent(dept)}`, {}, 300000),
+      cachedApi(`api/users?departmentId=${encodeURIComponent(dept)}`),
     );
   return await staffCache.get(dept);
 }
@@ -86,7 +86,7 @@ async function fillHostPeople(deptInput, personSelect, optional = true, selected
 async function setHost(index, userId) {
   if (!userId) return;
   try {
-    const result = await cachedApi(`api/users/profile/${encodeURIComponent(userId)}`, {}, 300000);
+    const result = await cachedApi(`api/users/profile/${encodeURIComponent(userId)}`);
     const profile = result.user || {};
     const dept = (profile.departmentId || profile.dpid || '').trim();
     if (dept) {
@@ -250,7 +250,7 @@ async function initialize() {
   try {
     const [locations, depts] = await Promise.all([
       apiJson('api/meeting-locations'),
-      cachedApi('api/departments', {}, 300000),
+      cachedApi('api/departments'),
     ]);
     departments = depts || [];
     locationSelect.innerHTML =
