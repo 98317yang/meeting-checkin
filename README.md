@@ -1,21 +1,44 @@
 # 會議簽到系統 Meeting Check-in System
 
 [![CI](https://github.com/98317yang/meeting-checkin/actions/workflows/ci.yml/badge.svg)](https://github.com/98317yang/meeting-checkin/actions/workflows/ci.yml)
+![.NET 8](https://img.shields.io/badge/.NET-8-512BD4)
+![SQL Server 2022](https://img.shields.io/badge/SQL%20Server-2022-CC2927)
+
+[為什麼做這個系統](#為什麼做這個系統) · [功能](#功能) · [業務規則](#業務規則) · [技術架構](#技術架構) · [在本機執行](#在本機執行) · [專案結構](#專案結構)
 
 取代紙本簽到單的醫院會議系統。主持人在電腦端建立會議、投影 QR Code，與會者用手機 LINE 掃碼完成簽到，不需安裝 App；出席狀況即時更新，會後可直接匯出簽到單。
 
 > 本專案源自我在醫院資訊室實習期間（2026 年 7–8 月）**獨立開發**的系統，從需求訪談、資料庫串接、前後端實作、LINE 整合到全院操作手冊皆由我一人完成。經院方同意後，以去識別化版本公開：已移除醫院名稱、標誌、內網設定與所有連線資訊，並以模擬資料庫取代院內 HIS 資料庫，讓專案可以在任何電腦上執行。
 
-> **English summary** — A check-in system that replaces paper sign-in sheets for hospital meetings, which I built independently during my IT internship at a hospital (July–August 2026), from requirements gathering to the user manual. It is published here as a de-identified version with the hospital's approval.
-> Hosts create meetings and project a QR Code from the desktop interface; attendees scan it with LINE (no app to install) to sign in and out, sign in on behalf of colleagues, or register as guests at open meetings, and hosts export the attendance sheet to Excel or PDF.
-> Built with ASP.NET Core 8 Minimal API, SQL Server and vanilla JavaScript, with LINE LIFF for mobile identity.
-> Serializable transactions and rowversion checks keep concurrent edits safe, every attendance change is recorded in a history table, and xUnit unit and integration tests (the latter running the whole app against SQL Server) run in GitHub Actions.
+> **English summary** — A check-in system that replaces paper sign-in sheets for hospital meetings, which I built independently during my IT internship (July–August 2026) and published as a de-identified version with the hospital's approval: hosts project a QR Code, and attendees sign in with LINE on their phones.
+> Built with ASP.NET Core 8, SQL Server and vanilla JavaScript, with transactions and rowversion checks for concurrent edits, and unit and integration tests running in GitHub Actions.
+
+## 為什麼做這個系統
+
+院內會議原本用紙本簽到單記錄出席，會前要準備、會後要人工彙整和歸檔，需要不少人力和時間。這個系統把簽到流程數位化，讓主持人和與會者都更方便：
+
+| 項目 | 紙本簽到 | 使用本系統 |
+|---|---|---|
+| 會前準備 | 列印簽到單、整理名單 | 建立會議後自動產生 QR Code |
+| 現場簽到 | 簽到單在會議室傳閱 | 與會者用手機 LINE 掃碼，各自簽到 |
+| 出席統計 | 會後人工清點 | 出席狀況和出席率即時更新 |
+| 會後彙整 | 人工輸入、建檔 | 直接匯出 Excel 或 PDF |
+| 紀錄管理 | 紙本保存、調閱 | 電子化保存，修改都有歷程可查 |
 
 **技術重點**
 - ASP.NET Core 8 Minimal API、SQL Server、原生 JavaScript，手機端以 LINE LIFF 驗證身分
 - 交易與並行控制：Serializable 交易產生編號、rowversion 防止同時編輯互相覆蓋，簽到紀錄保留修改歷程
 - 安全性：HttpOnly Cookie 驗證、最小權限資料庫帳號、參數化查詢、登入失敗鎖定
-- 測試：業務規則有單元測試；整合測試啟動整個系統、連接真的 SQL Server，驗證登入、建立會議、手機簽到、權限與修改歷程等完整流程；全部由 GitHub Actions 自動執行
+- 測試：業務規則有單元測試，整合測試連接真的 SQL Server 跑完整流程，由 GitHub Actions 自動執行
+
+**快速開始**（需要 .NET 8 SDK 和 Docker Desktop，完整步驟見[在本機執行](#在本機執行)）
+
+```bash
+cp .env.example .env     # 填入兩個資料庫密碼
+docker compose up -d     # 建立 SQL Server、資料表和示範資料
+# 用 dotnet user-secrets 設定兩條連線字串（指令見下方）
+dotnet run               # 開啟 http://localhost:5080，用 DEMO01 / Demo@1234 登入
+```
 
 **電腦端（主持人）**
 
@@ -176,7 +199,6 @@ LineDB 是模擬醫院既有的員工資料庫，沿用原本的欄位名稱；L
 實線為外鍵；虛線為跨資料庫（員工資料在 LineDB）或沒有設外鍵的關聯。
 
 **安全性設計**
-- 所有 SQL 都用參數化查詢
 - 電腦端用伺服器簽發的 HttpOnly Cookie 驗證，API 預設都要登入，只有登入和手機簽到相關的例外
 - 手機端的身分存在伺服器加密的憑證裡，每次操作都比對會議目前的 QR Token 和時間
 - 同一帳號 15 分鐘內登入失敗 5 次就暫時鎖定
@@ -226,7 +248,10 @@ RUN_INTEGRATION_TESTS=1 dotnet test tests/MeetingCheckin.IntegrationTests
 
 示範資料包含 20 個單位、120 位員工、10 間會議室，以及進行中、已結束（固定名單與開放加入各一）、即將舉行的會議，人名皆為虛構。
 
-**測試手機簽到（開發測試模式）**：在 Development 環境下，可直接開啟
+<details>
+<summary><b>測試手機簽到（開發測試模式）</b></summary>
+
+在 Development 環境下，可直接開啟
 `http://localhost:5080/mobile.html?source=dev&token=<會議 QR Token>&testEmpNo=10001`
 （以員工身分）或改用 `&testGuest=1`（以訪客身分）。QR Token 可用下列指令查詢：
 
@@ -236,7 +261,14 @@ docker exec meeting-checkin-db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U 
   -Q "SELECT meeting_no, name, qr_token FROM dbo.meeting"
 ```
 
-**串接 LINE**：在 LINE Developers 建立 LINE Login channel 與 LIFF app，將 LIFF ID 與 Channel ID 設定為 `LineLiff:LiffId`、`LineLiff:ChannelId`；本機開發可用 ngrok 等工具提供 HTTPS 網址，設定為 `PublicBaseUrl` 並填入 LIFF 的 Endpoint URL。未設定 LIFF 時，QR Code 會直接指向本機的手機簽到入口。
+</details>
+
+<details>
+<summary><b>串接 LINE</b></summary>
+
+在 LINE Developers 建立 LINE Login channel 與 LIFF app，將 LIFF ID 與 Channel ID 設定為 `LineLiff:LiffId`、`LineLiff:ChannelId`；本機開發可用 ngrok 等工具提供 HTTPS 網址，設定為 `PublicBaseUrl` 並填入 LIFF 的 Endpoint URL。未設定 LIFF 時，QR Code 會直接指向本機的手機簽到入口。
+
+</details>
 
 ## 專案結構
 
@@ -265,37 +297,20 @@ docker exec meeting-checkin-db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U 
 │   ├── MeetingCheckin.Tests             # 單元測試（業務規則）
 │   └── MeetingCheckin.IntegrationTests  # 整合測試（整個系統＋SQL Server）
 ├── .github/workflows/ci.yml   # GitHub Actions
-├── .prettierrc                # 前端程式碼格式設定
 ├── docker-compose.yml         # SQL Server + 初始化
 ├── db/
 │   ├── 01-schema.sql          # 資料庫、資料表、預存程序、應用程式帳號
 │   └── 02-seed.sql            # 示範資料（可重複執行）
 └── wwwroot/                   # 前端（原生 HTML / CSS / JavaScript）
     ├── *.html                 #   登入、主選單、會議、QR Code、簽到名單、手機簽到等頁面
-    ├── js/                    #   各頁面的程式（app.js 為共用功能）
-    ├── css/                   #   app.css（系統頁面）、login.css（登入頁）
-    └── assets/                #   標誌圖檔
+    └── js/                    #   各頁面的程式（app.js 為共用功能）
 ```
-
-## 命名規則
-
-| 地方 | 寫法 | 例子 |
-|---|---|---|
-| 資料表、欄位 | 小寫加底線 | `meeting_no`、`in_time` |
-| C# | 類別、方法 PascalCase，區域變數 camelCase，私有欄位加 `_` | `SaveMeeting`、`meetingNo`、`_failures` |
-| API（JSON） | camelCase，和資料庫用同一個詞 | `meetingNo`、`empNo`、`walkIn` |
-| 前端檔名 | 小寫加 `-` | `meeting-form.html`、`today.js` |
-
-同一個東西全專案用同一個詞：員工編號是 `emp_no`／`empNo`，簽到、簽退是 `in`／`out`，QR Code 的代碼是 `qr_token`／`qrToken`。布林值用 `is`、`has`、`can` 開頭（`isGuest`、`hasAttendance`、`canDelete`），資料庫的布林欄位直接用狀態命名（`deleted`、`walk_in`）。
 
 ## 公開版本的延伸
 
 在去識別化之外，公開版本也延伸了以下功能與工程實務：
 
 - 以 Docker 建立模擬資料庫與示範資料，一行指令即可在任何電腦執行
-- 連線字串等機敏設定改用環境變數與 user-secrets 管理
-- 院內網段等環境設定改為可調整
-- 簽到可設定提前開放，QR Code 可在會議前事先開啟、列印
-- 參與人員可跨單位搜尋姓名或員工編號
 - LINE 身分改由後端驗證 LIFF ID Token
+- 簽到可設定提前開放，參與人員可跨單位搜尋姓名或員工編號
 - 程式依功能模組化，加入單元測試、整合測試與 CI
